@@ -6,7 +6,7 @@
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=12,13,14,15,16&height=180&section=header&text=JUFUFU%20BOT&fontSize=70&fontAlignY=40&fontColor=000000&animation=twinkling&desc=Tiger%20Thiren%20%E2%80%A2%20WhatsApp%20Bot&descAlignY=62&descSize=20&descColor=000000"/>
 
-<img src="IMG-20261031-WA0496.jpg" alt="JUFUFU BOT" width="900">
+<img src="IMG-20261129-WA0219.jpg" alt="JUFUFU BOT" width="900">
 
 <br><br>
 
@@ -462,3 +462,10 @@ Feito para a comunidade. ❤️
 <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=12,13,14,15,16&height=140&section=footer&text=Obrigado%20por%20visitar!&fontSize=35&fontColor=000000&animation=twinkling"/>
 
 </div>
+---
+## 🆕 Novidades (versão turbo)
+- 📢 **Toda mensagem do bot sai "Encaminhada do canal"** — configure em `config.js` → `canal`.
+- 💡 **Comando errado?** O bot sugere os comandos mais parecidos (ex: `°stiker` → `°sticker`).
+- ⚡ **Mais rápido:** banco de dados salvo em lote e dados dos grupos em cache.
+- 🛡️ **Anti-ban:** fila de envio, "digitando...", limite de mensagens por minuto e anti-spam de comandos (`config.js` → `antiBan`).
+- 📋 **Menus novos** (services/menus.js) funcionando 100% dentro do bot.

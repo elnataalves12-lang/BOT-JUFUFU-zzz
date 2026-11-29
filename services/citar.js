@@ -1,631 +1,964 @@
 // ==================== SISTEMA DE CITAR ====================
 // services/citar.js
+
+// ==================== SISTEMA DE CITAR ====================
+// services/citar.js
+
+// ================================================================
+// JUFUFU BOT • SISTEMA DE CITAR COMPLETO
 //
 // Comandos:
-//   °marcatodos
-//   °marcaradm
-//   °citar (mega completo)
+// °marcatodos
+// °marcaradm
+// °citar
 //
-// O °citar suporta TUDO:
-//   Texto, imagem, vídeo, áudio, figurinha, documento,
-//   localização, contato, enquete, pacote de figurinhas,
-//   link preview, evento, VU, etc.
-// ============================================================
+// Recursos:
+// - Atribuição de encaminhamento do canal
+// - Fallback automático para envio normal
+// - Texto, imagens, vídeos, áudios e figurinhas
+// - Documentos e mídias com legenda
+// - Localização e contatos
+// - Enquetes reais recriadas
+// - Encaminhamento nativo para outros tipos de mensagem
+// - Menções em grupos grandes (120 por parte)
+// ================================================================
 
-const fs = require('fs');
-const path = require('path');
-const { downloadMediaMessage, proto } = require('@whiskeysockets/baileys');
+const {
+    downloadMediaMessage,
+    generateForwardMessageContent,
+    generateWAMessageFromContent
+} = require('@whiskeysockets/baileys');
+
 const P = require('pino');
 
-// ==================== CONSTANTES ====================
-const MAX_MENCOES = 120;
+const {
+    pegarJidCanal,
+    montarContextoEncaminhamento
+} = require('./canal.js');
 
-// ==================== VARIÁVEIS GLOBAIS ====================
+// ==================== CONFIGURAÇÕES ====================
+
+const MAX_MENCOES = 400;
+const DELAY_PARTES = 2000;
+
 let CONFIG = null;
 let enviarResposta = null;
 let reagir = null;
 let verificarAdmin = null;
 let isDono = null;
 
-// ==================== INICIALIZAR ====================
-function initModule(configInstance, sendResponseFunction, reactFunction, verificarAdminFn, isDonoFn) {
+// ==================== INICIALIZAÇÃO ====================
+
+function initModule(
+    configInstance,
+    sendResponseFunction,
+    reactFunction,
+    verificarAdminFn,
+    isDonoFn
+) {
     CONFIG = configInstance;
     enviarResposta = sendResponseFunction;
     reagir = reactFunction;
     verificarAdmin = verificarAdminFn;
     isDono = isDonoFn;
+
     console.log('✅ Módulo Citar inicializado!');
 }
 
-// ==================== PEGAR IDS DOS MEMBROS ====================
+// ==================== UTILIDADES ====================
+
+function esperar(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function dividirMembros(ids) {
+    const partes = [];
+
+    for (let i = 0; i < ids.length; i += MAX_MENCOES) {
+        partes.push(ids.slice(i, i + MAX_MENCOES));
+    }
+
+    return partes;
+}
+
+function gerarListaMembros(ids) {
+    return ids.map(id => {
+        const nome = id.split('@')[0].split(':')[0];
+        return `@${nome}`;
+    }).join('\n');
+}
+
 async function pegarMembros(sock, chat) {
     const metadata = await sock.groupMetadata(chat);
-    const participantes = metadata.participants;
-    const allIds = participantes.map(p => p.id);
-    return { metadata, allIds };
+
+    return {
+        metadata,
+        allIds: metadata.participants.map(p => p.id)
+    };
 }
 
-// ==================== GERAR LISTA DE MEMBROS ====================
-function gerarListaMembros(ids) {
-    let lista = '';
-    for (const id of ids) {
-        const nome = id.split('@')[0].split(':')[0];
-        lista += `@${nome}\n`;
-    }
-    return lista;
-}
+// ==================== CONTEXTO DO CANAL ====================
 
-// ==================== ENVIAR MÍDIA COM MENÇÃO ====================
-async function enviarMidiaComMencao(sock, chat, quoted, buffer, mentions, texto) {
+async function obterContextoCanal(sock) {
     try {
-        // 🔥 IDENTIFICA O TIPO
-        const isImage = !!quoted.imageMessage;
-        const isVideo = !!quoted.videoMessage;
-        const isAudio = !!quoted.audioMessage;
-        const isSticker = !!quoted.stickerMessage;
-        const isDocument = !!quoted.documentMessage;
-        const isVU = !!(quoted.viewOnceMessage || quoted.viewOnceMessageV2 || quoted.viewOnceMessageV2Extension);
+        const canalJid = await pegarJidCanal(sock, CONFIG);
 
-        // 🔥 SE FOR VU (visualização única), EXTRAI O CONTEÚDO INTERNO
-        let conteudo = quoted;
-        if (isVU) {
-            conteudo = quoted.viewOnceMessage?.message ||
-                       quoted.viewOnceMessageV2?.message ||
-                       quoted.viewOnceMessageV2Extension?.message ||
-                       quoted;
+        if (!canalJid) {
+            return null;
         }
 
-        // 🔥 IMAGEM
-        if (isImage || conteudo.imageMessage) {
-            const img = conteudo.imageMessage || quoted.imageMessage;
-            await sock.sendMessage(chat, {
+        return montarContextoEncaminhamento(
+            canalJid,
+            CONFIG.botNome
+        );
+
+    } catch (error) {
+        console.error(
+            '⚠️ Não foi possível obter o contexto do canal:',
+            error.message
+        );
+
+        return null;
+    }
+}
+
+// ==================== EXTRAIR MENSAGEM ====================
+
+function extrairConteudo(message) {
+    if (!message) return {};
+
+    if (message.ephemeralMessage?.message) {
+        return extrairConteudo(message.ephemeralMessage.message);
+    }
+
+    if (message.viewOnceMessage?.message) {
+        return extrairConteudo(message.viewOnceMessage.message);
+    }
+
+    if (message.viewOnceMessageV2?.message) {
+        return extrairConteudo(message.viewOnceMessageV2.message);
+    }
+
+    if (message.viewOnceMessageV2Extension?.message) {
+        return extrairConteudo(
+            message.viewOnceMessageV2Extension.message
+        );
+    }
+
+    if (message.documentWithCaptionMessage?.message) {
+        return extrairConteudo(
+            message.documentWithCaptionMessage.message
+        );
+    }
+
+    if (message.deviceSentMessage?.message) {
+        return extrairConteudo(message.deviceSentMessage.message);
+    }
+
+    return message;
+}
+
+// ==================== IDENTIFICAR MÍDIA ====================
+
+function identificarTipo(conteudo) {
+    const tipos = [
+        'imageMessage',
+        'videoMessage',
+        'audioMessage',
+        'stickerMessage',
+        'documentMessage'
+    ];
+
+    for (const tipo of tipos) {
+        if (conteudo[tipo]) {
+            return tipo;
+        }
+    }
+
+    return null;
+}
+
+// ==================== TEXTO DA MENSAGEM ====================
+
+function extrairTexto(conteudo) {
+    return (
+        conteudo.conversation ||
+        conteudo.extendedTextMessage?.text ||
+        conteudo.imageMessage?.caption ||
+        conteudo.videoMessage?.caption ||
+        conteudo.documentMessage?.caption ||
+        conteudo.documentWithCaptionMessage?.message?.documentMessage?.caption ||
+        ''
+    );
+}
+
+// ==================== ENVIAR COM CONTEXTO ====================
+
+async function enviarComContexto(
+    sock,
+    chat,
+    payload,
+    mentions,
+    contextInfo,
+    quoted
+) {
+    const mensagem = {
+        ...payload,
+        ...(mentions?.length ? { mentions } : {}),
+        ...(contextInfo ? { contextInfo } : {})
+    };
+
+    try {
+        return await sock.sendMessage(
+            chat,
+            mensagem,
+            quoted ? { quoted } : {}
+        );
+
+    } catch (error) {
+        if (!contextInfo) {
+            throw error;
+        }
+
+        console.warn(
+            '⚠️ Contexto incompatível. Tentando envio normal:',
+            error.message
+        );
+
+        const mensagemNormal = {
+            ...payload,
+            ...(mentions?.length ? { mentions } : {})
+        };
+
+        return await sock.sendMessage(
+            chat,
+            mensagemNormal,
+            quoted ? { quoted } : {}
+        );
+    }
+}
+
+// ==================== DOWNLOAD DE MÍDIA ====================
+
+async function baixarMidia(
+    quoted,
+    quotedInfo,
+    chat
+) {
+    const target = {
+        message: quoted,
+        key: {
+            remoteJid: chat,
+            id: quotedInfo?.stanzaId,
+            participant: quotedInfo?.participant,
+            fromMe: false
+        }
+    };
+
+    return await downloadMediaMessage(
+        target,
+        'buffer',
+        {},
+        {
+            logger: P({ level: 'silent' })
+        }
+    );
+}
+
+// ==================== PREPARAR MÍDIA ====================
+
+function montarPayloadMidia(tipo, buffer, conteudo, texto) {
+    switch (tipo) {
+
+        case 'imageMessage': {
+            const media = conteudo.imageMessage;
+
+            return {
                 image: buffer,
-                caption: texto || img.caption || '',
-                mimetype: img.mimetype || 'image/jpeg',
-                mentions
-            });
-            return true;
+                caption: texto || media.caption || '',
+                mimetype: media.mimetype || 'image/jpeg'
+            };
         }
 
-        // 🔥 VÍDEO
-        if (isVideo || conteudo.videoMessage) {
-            const vid = conteudo.videoMessage || quoted.videoMessage;
-            await sock.sendMessage(chat, {
+        case 'videoMessage': {
+            const media = conteudo.videoMessage;
+
+            return {
                 video: buffer,
-                caption: texto || vid.caption || '',
-                mimetype: vid.mimetype || 'video/mp4',
-                gifPlayback: vid.gifPlayback || false,
-                mentions
-            });
-            return true;
+                caption: texto || media.caption || '',
+                mimetype: media.mimetype || 'video/mp4',
+                gifPlayback: media.gifPlayback || false
+            };
         }
 
-        // 🔥 ÁUDIO
-        if (isAudio || conteudo.audioMessage) {
-            const aud = conteudo.audioMessage || quoted.audioMessage;
-            await sock.sendMessage(chat, {
+        case 'audioMessage': {
+            const media = conteudo.audioMessage;
+
+            return {
                 audio: buffer,
-                mimetype: aud.mimetype || 'audio/ogg; codecs=opus',
-                ptt: aud.ptt || false,
-                mentions
-            });
-            return true;
+                mimetype: media.mimetype || 'audio/ogg; codecs=opus',
+                ptt: media.ptt || false
+            };
         }
 
-        // 🔥 FIGURINHA
-        if (isSticker || conteudo.stickerMessage) {
-            await sock.sendMessage(chat, {
-                sticker: buffer,
-                mentions
-            });
-            return true;
+        case 'stickerMessage': {
+            return {
+                sticker: buffer
+            };
         }
 
-        // 🔥 DOCUMENTO
-        if (isDocument || conteudo.documentMessage) {
-            const doc = conteudo.documentMessage || quoted.documentMessage;
-            await sock.sendMessage(chat, {
+        case 'documentMessage': {
+            const media = conteudo.documentMessage;
+
+            return {
                 document: buffer,
-                mimetype: doc.mimetype || 'application/octet-stream',
-                fileName: doc.fileName || 'documento',
-                caption: texto || '',
-                mentions
-            });
-            return true;
+                mimetype: media.mimetype || 'application/octet-stream',
+                fileName: media.fileName || 'documento',
+                caption: texto || media.caption || ''
+            };
         }
 
-        return false;
+        default:
+            return null;
+    }
+}
 
-    } catch (e) {
-        console.error('❌ Erro ao enviar mídia:', e.message);
+// ==================== ENCAMINHAMENTO NATIVO ====================
+
+async function encaminharMensagemNativa(
+    sock,
+    chat,
+    quoted,
+    targetKey,
+    mentions,
+    contextInfo
+) {
+    try {
+        const forwarded = generateForwardMessageContent(
+            {
+                key: targetKey,
+                message: quoted
+            },
+            true
+        );
+
+        if (!forwarded) {
+            throw new Error('Não foi possível gerar o encaminhamento.');
+        }
+
+        const tipo = Object.keys(forwarded).find(
+            key => key !== 'messageContextInfo'
+        );
+
+        if (tipo && forwarded[tipo]) {
+            const contextoOriginal =
+                forwarded[tipo].contextInfo || {};
+
+            forwarded[tipo].contextInfo = {
+                ...contextoOriginal,
+                ...(contextInfo || {}),
+                ...(mentions?.length
+                    ? { mentionedJid: mentions }
+                    : {})
+            };
+        }
+
+        const generated = generateWAMessageFromContent(
+            chat,
+            forwarded,
+            {
+                userJid: sock.user?.id
+            }
+        );
+
+        await sock.relayMessage(
+            chat,
+            generated.message,
+            {
+                messageId: generated.key.id
+            }
+        );
+
+        return true;
+
+    } catch (error) {
+        console.error(
+            '⚠️ Encaminhamento nativo falhou:',
+            error.message
+        );
+
         return false;
     }
 }
 
-// ==================== COMANDO °MARCATODOS ====================
-async function cmdMarcaTodos(chat, sock, sender, msg) {
-    const isAdmin = await verificarAdmin(sock, chat, sender);
-    const isDonoBot = await isDono(sender);
+// ==================== ENVIAR MENSAGEM CITADA ====================
 
-    if (!isAdmin && !isDonoBot) {
-        await enviarResposta(chat, sock, '🚫 Apenas administradores!', msg);
+async function enviarMensagemCitada(
+    sock,
+    chat,
+    quoted,
+    quotedInfo,
+    msg,
+    mentions,
+    contextInfo,
+    args
+) {
+    const conteudo = extrairConteudo(quoted);
+
+    const tipo = identificarTipo(conteudo);
+    const texto = extrairTexto(conteudo);
+
+    // ============================================================
+    // MÍDIAS
+    // ============================================================
+
+    if (tipo) {
+        try {
+            const buffer = await baixarMidia(
+                quoted,
+                quotedInfo,
+                chat
+            );
+
+            const payload = montarPayloadMidia(
+                tipo,
+                buffer,
+                conteudo,
+                texto
+            );
+
+            if (payload) {
+                await enviarComContexto(
+                    sock,
+                    chat,
+                    payload,
+                    mentions,
+                    contextInfo,
+                    msg
+                );
+
+                return true;
+            }
+
+        } catch (error) {
+            console.error(
+                '⚠️ Envio de mídia normal falhou:',
+                error.message
+            );
+
+            const sucesso = await encaminharMensagemNativa(
+                sock,
+                chat,
+                quoted,
+                {
+                    remoteJid: chat,
+                    id: quotedInfo?.stanzaId,
+                    participant: quotedInfo?.participant
+                },
+                mentions,
+                contextInfo
+            );
+
+            if (sucesso) return true;
+
+            throw error;
+        }
+    }
+
+    // ============================================================
+    // TEXTO
+    // ============================================================
+
+    if (texto) {
+        await enviarComContexto(
+            sock,
+            chat,
+            { text: texto },
+            mentions,
+            contextInfo,
+            msg
+        );
+
+        return true;
+    }
+
+    // ============================================================
+    // LOCALIZAÇÃO
+    // ============================================================
+
+    if (conteudo.locationMessage) {
+        const loc = conteudo.locationMessage;
+
+        await enviarComContexto(
+            sock,
+            chat,
+            {
+                location: {
+                    degreesLatitude: loc.degreesLatitude,
+                    degreesLongitude: loc.degreesLongitude,
+                    name: loc.name,
+                    address: loc.address
+                }
+            },
+            mentions,
+            contextInfo,
+            msg
+        );
+
+        return true;
+    }
+
+    // ============================================================
+    // CONTATO
+    // ============================================================
+
+    if (conteudo.contactMessage) {
+        const contato = conteudo.contactMessage;
+
+        await enviarComContexto(
+            sock,
+            chat,
+            {
+                contacts: {
+                    displayName: contato.displayName || 'Contato',
+                    contacts: [
+                        {
+                            vcard: contato.vcard
+                        }
+                    ]
+                }
+            },
+            mentions,
+            contextInfo,
+            msg
+        );
+
+        return true;
+    }
+
+    // ============================================================
+    // LISTA DE CONTATOS
+    // ============================================================
+
+    if (conteudo.contactsArrayMessage) {
+        const contatos = conteudo.contactsArrayMessage;
+
+        await enviarComContexto(
+            sock,
+            chat,
+            {
+                contacts: {
+                    displayName: contatos.displayName || 'Contatos',
+                    contacts: (contatos.contacts || []).map(c => ({
+                        vcard: c.vcard
+                    }))
+                }
+            },
+            mentions,
+            contextInfo,
+            msg
+        );
+
+        return true;
+    }
+
+    // ============================================================
+    // ENQUETE
+    // ============================================================
+
+    const poll =
+        conteudo.pollCreationMessage ||
+        conteudo.pollCreationMessageV2 ||
+        conteudo.pollCreationMessageV3;
+
+    if (poll) {
+        await enviarComContexto(
+            sock,
+            chat,
+            {
+                text: `📊 *ENQUETE*\n\n${poll.name || 'Enquete do grupo'}`
+            },
+            mentions,
+            contextInfo,
+            msg
+        );
+
+        const options = (poll.options || [])
+            .map(option => option.optionName)
+            .filter(Boolean);
+
+        if (!options.length) {
+            throw new Error('A enquete não possui opções válidas.');
+        }
+
+        await sock.sendMessage(chat, {
+            poll: {
+                name: poll.name || 'Enquete',
+                values: options,
+                selectableCount:
+                    poll.selectableOptionsCount || 1
+            }
+        });
+
+        return true;
+    }
+
+    // ============================================================
+    // OUTROS TIPOS DE MENSAGEM
+    // ============================================================
+
+    const sucesso = await encaminharMensagemNativa(
+        sock,
+        chat,
+        quoted,
+        {
+            remoteJid: chat,
+            id: quotedInfo?.stanzaId,
+            participant: quotedInfo?.participant
+        },
+        mentions,
+        contextInfo
+    );
+
+    if (sucesso) return true;
+
+    await enviarComContexto(
+        sock,
+        chat,
+        {
+            text: texto || '📎 Não foi possível reproduzir este conteúdo.'
+        },
+        mentions,
+        contextInfo,
+        msg
+    );
+
+    return true;
+}
+
+// ==================== ENVIAR PARA TODOS ====================
+
+async function enviarParaTodos(
+    sock,
+    chat,
+    allIds,
+    callback
+) {
+    const partes = dividirMembros(allIds);
+
+    for (let i = 0; i < partes.length; i++) {
+        await callback(partes[i], i);
+
+        if (i < partes.length - 1) {
+            await esperar(DELAY_PARTES);
+        }
+    }
+}
+
+// ==================== COMANDO MARCATODOS ====================
+
+async function cmdMarcaTodos(chat, sock, sender, msg) {
+    const admin = await verificarAdmin(sock, chat, sender);
+    const dono = await isDono(sender);
+
+    if (!admin && !dono) {
+        await enviarResposta(
+            chat,
+            sock,
+            '🚫 Apenas administradores!',
+            msg
+        );
         return;
     }
 
     await reagir(sock, chat, msg.key.id, '📢');
 
     try {
-        const metadata = await sock.groupMetadata(chat);
-        const participantes = metadata.participants;
+        const { metadata, allIds } = await pegarMembros(sock, chat);
 
-        const admins = participantes.filter(p => p.admin === 'admin' || p.admin === 'superadmin');
-        const membros = participantes.filter(p => !p.admin);
+        const admins = metadata.participants.filter(
+            p => p.admin === 'admin' || p.admin === 'superadmin'
+        );
 
-        const totalMembros = participantes.length;
-        const totalAdmins = admins.length;
-        const totalNormais = membros.length;
-
-        const allIds = participantes.map(p => p.id);
-
+        const total = allIds.length;
         const grupoNome = metadata.subject || 'Grupo';
-        const dataAtual = new Date().toLocaleDateString('pt-BR');
-        const horaAtual = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+        const data = new Date().toLocaleDateString('pt-BR');
+        const hora = new Date().toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit'
+        });
 
         const mensagemBase = `开启 ${CONFIG.botNome} - 📢 MARCA TODOS 〛
 ╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 🏠 ${grupoNome}
-┃ 📅 ${dataAtual} | 🕐 ${horaAtual}
+┃ 📅 ${data} | 🕐 ${hora}
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
 📊 ESTATÍSTICAS
-┃ 👥 Total: ${totalMembros} membros
-┃ 👑 ADMs: ${totalAdmins}
-┃ 👤 Membros: ${totalNormais}
+┃ 👥 Total: ${total} membros
+┃ 👑 ADMs: ${admins.length}
+┃ 👤 Membros: ${total - admins.length}
 
 🔔 ATENÇÃO!
-┃
 
 ━━━━━━━━━━━━━━━━━━━━━⬢
 👥 MEMBROS:`;
 
-        const totalParts = Math.ceil(allIds.length / MAX_MENCOES);
+        await enviarParaTodos(
+            sock,
+            chat,
+            allIds,
+            async (parte, index) => {
+                const texto = partesTexto(
+                    mensagemBase,
+                    parte,
+                    index,
+                    dividirMembros(allIds).length
+                );
 
-        if (totalParts === 1) {
-            const listaMembros = gerarListaMembros(allIds);
-            const textoFinal = `${mensagemBase}\n\n${listaMembros}\n╰━━━━━━━━━━━━━━━━━━━━━⬢\n『 ${CONFIG.botNome} 』`;
-
-            await sock.sendMessage(chat, {
-                text: textoFinal,
-                mentions: allIds
-            }, { quoted: msg });
-
-        } else {
-            await enviarResposta(chat, sock, `📢 Grupo com ${totalMembros} membros! Enviando em ${totalParts} partes...`, msg);
-
-            for (let i = 0; i < totalParts; i++) {
-                const inicio = i * MAX_MENCOES;
-                const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                const parteMembros = allIds.slice(inicio, fim);
-                const parteNumero = i + 1;
-
-                const listaMembros = gerarListaMembros(parteMembros);
-
-                const textoParte = `开启 ${CONFIG.botNome} - 📢 MARCA TODOS 〛
-╭━━━━━━━━━━━━━━━━━━━━━⬢
-┃ 📌 Parte ${parteNumero}/${totalParts}
-┃ 👥 ${parteMembros.length} membros
-╰━━━━━━━━━━━━━━━━━━━━━⬢
-
-${listaMembros}
-╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 ${CONFIG.botNome} 』`;
-
-                await sock.sendMessage(chat, {
-                    text: textoParte,
-                    mentions: parteMembros
-                }, { quoted: msg });
-
-                if (i < totalParts - 1) {
-                    await new Promise(resolve => setTimeout(resolve, 1500));
-                }
+                await sock.sendMessage(
+                    chat,
+                    {
+                        text: texto,
+                        mentions: parte
+                    },
+                    { quoted: msg }
+                );
             }
-        }
+        );
 
         await reagir(sock, chat, msg.key.id, '✅');
 
     } catch (error) {
         console.error('❌ Erro no marcatodos:', error);
-        await enviarResposta(chat, sock, `❌ Erro: ${error.message}`, msg);
+
+        await enviarResposta(
+            chat,
+            sock,
+            `❌ Erro: ${error.message}`,
+            msg
+        );
+
         await reagir(sock, chat, msg.key.id, '❌');
     }
 }
 
-// ==================== COMANDO °MARCARADM ====================
-async function cmdMarcarAdm(chat, sock, sender, msg) {
-    const isAdmin = await verificarAdmin(sock, chat, sender);
-    const isDonoBot = await isDono(sender);
+function partesTexto(base, parte, index, totalPartes) {
+    if (totalPartes === 1) {
+        return `${base}\n\n${gerarListaMembros(parte)}\n╰━━━━━━━━━━━━━━━━━━━━━⬢\n『 ${CONFIG.botNome} 』`;
+    }
 
-    if (!isAdmin && !isDonoBot) {
-        await enviarResposta(chat, sock, '🚫 Apenas administradores!', msg);
+    return `开启 ${CONFIG.botNome} - 📢 MARCA TODOS 〛
+╭━━━━━━━━━━━━━━━━━━━━━⬢
+┃ 📌 Parte ${index + 1}/${totalPartes}
+┃ 👥 ${parte.length} membros
+╰━━━━━━━━━━━━━━━━━━━━━⬢
+
+${gerarListaMembros(parte)}
+╰━━━━━━━━━━━━━━━━━━━━━⬢
+『 ${CONFIG.botNome} 』`;
+}
+
+// ==================== COMANDO MARCARADM ====================
+
+async function cmdMarcarAdm(chat, sock, sender, msg) {
+    const admin = await verificarAdmin(sock, chat, sender);
+    const dono = await isDono(sender);
+
+    if (!admin && !dono) {
+        await enviarResposta(
+            chat,
+            sock,
+            '🚫 Apenas administradores!',
+            msg
+        );
         return;
     }
 
     await reagir(sock, chat, msg.key.id, '👑');
 
     try {
-        const metadata = await sock.groupMetadata(chat);
-        const admins = metadata.participants.filter(p => p.admin === 'admin' || p.admin === 'superadmin');
+        const { metadata } = await pegarMembros(sock, chat);
 
-        if (admins.length === 0) {
-            await enviarResposta(chat, sock, '📊 Nenhum administrador encontrado!', msg);
+        const admins = metadata.participants.filter(
+            p => p.admin === 'admin' || p.admin === 'superadmin'
+        );
+
+        if (!admins.length) {
+            await enviarResposta(
+                chat,
+                sock,
+                '📊 Nenhum administrador encontrado!',
+                msg
+            );
             return;
         }
 
-        const adminIds = admins.map(p => p.id);
-        const grupoNome = metadata.subject || 'Grupo';
-
-        let listaAdms = '';
-        for (const id of adminIds) {
-            const nome = id.split('@')[0].split(':')[0];
-            listaAdms += `@${nome}\n`;
-        }
+        const ids = admins.map(p => p.id);
 
         const texto = `开启 ${CONFIG.botNome} - 👑 ADMINS 〛
 ╭━━━━━━━━━━━━━━━━━━━━━⬢
-┃ 🏠 ${grupoNome}
+┃ 🏠 ${metadata.subject || 'Grupo'}
 ┃ 👑 ${admins.length} administradores
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${listaAdms}
+${gerarListaMembros(ids)}
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 『 ${CONFIG.botNome} 』`;
 
-        await sock.sendMessage(chat, {
-            text: texto,
-            mentions: adminIds
-        }, { quoted: msg });
+        await sock.sendMessage(
+            chat,
+            {
+                text: texto,
+                mentions: ids
+            },
+            { quoted: msg }
+        );
 
         await reagir(sock, chat, msg.key.id, '✅');
 
     } catch (error) {
-        console.error('❌ Erro:', error);
-        await enviarResposta(chat, sock, `❌ Erro: ${error.message}`, msg);
+        console.error('❌ Erro no marcaradm:', error);
+
+        await enviarResposta(
+            chat,
+            sock,
+            `❌ Erro: ${error.message}`,
+            msg
+        );
+
         await reagir(sock, chat, msg.key.id, '❌');
     }
 }
 
-// ==================== COMANDO °CITAR (MEGA COMPLETO) ====================
-async function cmdCitar(chat, sock, msg, args, sender) {
-    // 🔥 VERIFICA SE É ADM OU DONO
-    const isAdmin = await verificarAdmin(sock, chat, sender);
-    const isDonoBot = await isDono(sender);
+// ==================== COMANDO CITAR ====================
 
-    if (!isAdmin && !isDonoBot) {
-        await enviarResposta(chat, sock, '🚫 Apenas administradores!', msg);
+async function cmdCitar(chat, sock, msg, args, sender) {
+    const admin = await verificarAdmin(sock, chat, sender);
+    const dono = await isDono(sender);
+
+    if (!admin && !dono) {
+        await enviarResposta(
+            chat,
+            sock,
+            '🚫 Apenas administradores!',
+            msg
+        );
         return;
     }
 
     await reagir(sock, chat, msg.key.id, '📢');
 
     try {
-        // ============================================================
-        // 🔥 PEGA A MENSAGEM RESPONDIDA
-        // ============================================================
-        const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-        const quotedInfo = msg.message?.extendedTextMessage?.contextInfo;
+        const quoted =
+            msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
 
-        // ============================================================
-        // 🔥 PEGA OS MEMBROS DO GRUPO
-        // ============================================================
-        const metadata = await sock.groupMetadata(chat);
-        const participantes = metadata.participants;
-        const allIds = participantes.map(p => p.id);
-        const totalMembros = allIds.length;
-        const totalParts = Math.ceil(totalMembros / MAX_MENCOES);
+        const quotedInfo =
+            msg.message?.extendedTextMessage?.contextInfo;
 
-        // ============================================================
-        // 🔥 SE TIVER MENSAGEM RESPONDIDA
-        // ============================================================
+        const { allIds } = await pegarMembros(sock, chat);
+
+        const contextInfo = await obterContextoCanal(sock);
+
+        // ========================================================
+        // CASO 1: RESPONDENDO UMA MENSAGEM
+        // ========================================================
+
         if (quoted) {
-            // 🔥 EXTRAI O CONTEÚDO (com suporte a VU)
-            const isVU = !!(quoted.viewOnceMessage || quoted.viewOnceMessageV2 || quoted.viewOnceMessageV2Extension);
-            const conteudo = isVU
-                ? (quoted.viewOnceMessage?.message ||
-                   quoted.viewOnceMessageV2?.message ||
-                   quoted.viewOnceMessageV2Extension?.message ||
-                   quoted)
-                : quoted;
-
-            // ============================================================
-            // 🔥 IDENTIFICA O TIPO
-            // ============================================================
-            const isImage = !!conteudo.imageMessage;
-            const isVideo = !!conteudo.videoMessage;
-            const isAudio = !!conteudo.audioMessage;
-            const isSticker = !!conteudo.stickerMessage;
-            const isDocument = !!conteudo.documentMessage;
-            const isLocation = !!conteudo.locationMessage;
-            const isLiveLocation = !!conteudo.liveLocationMessage;
-            const isContact = !!conteudo.contactMessage;
-            const isContactsArray = !!conteudo.contactsArrayMessage;
-            const isPoll = !!(conteudo.pollCreationMessage || conteudo.pollCreationMessageV2 || conteudo.pollCreationMessageV3);
-            const isStickerPack = !!conteudo.stickerPackMessage;
-            const isText = !!conteudo.conversation || !!conteudo.extendedTextMessage?.text;
-            const isLinkPreview = !!conteudo.extendedTextMessage?.matchedText;
-            const isEvent = !!conteudo.eventMessage;
-
-            // ============================================================
-            // 🔥 TEXTO DA MENSAGEM
-            // ============================================================
-            let texto = conteudo.conversation ||
-                        conteudo.extendedTextMessage?.text ||
-                        conteudo.imageMessage?.caption ||
-                        conteudo.videoMessage?.caption ||
-                        conteudo.documentMessage?.caption ||
-                        '';
-
-            // ============================================================
-            // 🔥 MÍDIAS QUE PRECISAM BAIXAR
-            // ============================================================
-            if (isImage || isVideo || isAudio || isSticker || isDocument) {
-                // 🔥 MONTA A MENSAGEM PRA DOWNLOAD
-                const target = {
-                    message: quoted,
-                    key: {
-                        remoteJid: chat,
-                        id: quotedInfo?.stanzaId,
-                        participant: quotedInfo?.participant
-                    }
-                };
-
-                const buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: P({ level: 'silent' }) });
-
-                // 🔥 ENVIA PRA TODOS
-                if (totalParts === 1) {
-                    await enviarMidiaComMencao(sock, chat, quoted, buffer, allIds, texto);
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-
-                        await enviarMidiaComMencao(sock, chat, quoted, buffer, parteMembros, texto);
-
-                        if (i < totalParts - 1) {
-                            await new Promise(resolve => setTimeout(resolve, 1500));
-                        }
-                    }
+            await enviarParaTodos(
+                sock,
+                chat,
+                allIds,
+                async parte => {
+                    await enviarMensagemCitada(
+                        sock,
+                        chat,
+                        quoted,
+                        quotedInfo,
+                        msg,
+                        parte,
+                        contextInfo,
+                        args
+                    );
                 }
-            }
-
-            // ============================================================
-            // 🔥 LOCALIZAÇÃO
-            // ============================================================
-            else if (isLocation || isLiveLocation) {
-                const loc = conteudo.locationMessage || conteudo.liveLocationMessage;
-                texto = `📍 *Localização*\n\n📌 ${loc.name || 'Sem nome'}\n📍 ${loc.address || 'Sem endereço'}\n🌐 Lat: ${loc.degreesLatitude}\n🌐 Long: ${loc.degreesLongitude}`;
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, { text: texto, mentions: allIds });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-                        await sock.sendMessage(chat, { text: texto, mentions: parteMembros });
-                        if (i < totalParts - 1) await new Promise(r => setTimeout(r, 1500));
-                    }
-                }
-            }
-
-            // ============================================================
-            // 🔥 CONTATO (vCard)
-            // ============================================================
-            else if (isContact || isContactsArray) {
-                const contatos = isContact
-                    ? [conteudo.contactMessage]
-                    : conteudo.contactsArrayMessage.contacts;
-
-                texto = `👤 *Contato(s)*\n\n`;
-                for (const c of contatos) {
-                    texto += `📛 Nome: ${c.displayName}\n📞 Tel: ${c.vcard?.match(/TEL.*:(.+)/)?.[1] || 'N/A'}\n\n`;
-                }
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, { text: texto, mentions: allIds });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-                        await sock.sendMessage(chat, { text: texto, mentions: parteMembros });
-                        if (i < totalParts - 1) await new Promise(r => setTimeout(r, 1500));
-                    }
-                }
-            }
-
-            // ============================================================
-            // 🔥 ENQUETE
-            // ============================================================
-            else if (isPoll) {
-                const poll = conteudo.pollCreationMessage || conteudo.pollCreationMessageV2 || conteudo.pollCreationMessageV3;
-
-                texto = `📊 *Enquete:* ${poll.name}\n\n`;
-                poll.options?.forEach((opt, i) => {
-                    texto += `┃ ${i + 1}. ${opt.optionName}\n`;
-                });
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, { text: texto, mentions: allIds });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-                        await sock.sendMessage(chat, { text: texto, mentions: parteMembros });
-                        if (i < totalParts - 1) await new Promise(r => setTimeout(r, 1500));
-                    }
-                }
-            }
-
-            // ============================================================
-            // 🔥 PACOTE DE FIGURINHAS
-            // ============================================================
-            else if (isStickerPack) {
-                const pack = conteudo.stickerPackMessage;
-                texto = `🎨 *Pacote de Figurinhas*\n\n📛 Nome: ${pack.name}\n👤 Autor: ${pack.publisher}\n📦 Total: ${pack.stickers?.length || 0} figurinhas`;
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, { text: texto, mentions: allIds });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-                        await sock.sendMessage(chat, { text: texto, mentions: parteMembros });
-                        if (i < totalParts - 1) await new Promise(r => setTimeout(r, 1500));
-                    }
-                }
-            }
-
-            // ============================================================
-            // 🔥 EVENTO
-            // ============================================================
-            else if (isEvent) {
-                const ev = conteudo.eventMessage;
-                texto = `📅 *Evento*\n\n📛 Nome: ${ev.name}\n📝 Descrição: ${ev.description || 'Sem descrição'}\n📍 Local: ${ev.location?.name || 'Sem local'}\n📅 Início: ${ev.startTime ? new Date(ev.startTime * 1000).toLocaleString('pt-BR') : 'N/A'}`;
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, { text: texto, mentions: allIds });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-                        await sock.sendMessage(chat, { text: texto, mentions: parteMembros });
-                        if (i < totalParts - 1) await new Promise(r => setTimeout(r, 1500));
-                    }
-                }
-            }
-
-            // ============================================================
-            // 🔥 TEXTO PURO (com ou sem link preview)
-            // ============================================================
-            else if (isText || isLinkPreview) {
-                const textoParaCitar = texto || 'Mensagem sem texto';
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, {
-                        text: textoParaCitar,
-                        mentions: allIds
-                    }, { quoted: msg });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-
-                        await sock.sendMessage(chat, {
-                            text: textoParaCitar,
-                            mentions: parteMembros
-                        }, { quoted: msg });
-
-                        if (i < totalParts - 1) {
-                            await new Promise(resolve => setTimeout(resolve, 1500));
-                        }
-                    }
-                }
-            }
-
-            // ============================================================
-            // 🔥 FALLBACK (não reconheceu)
-            // ============================================================
-            else {
-                texto = texto || '📎 Mensagem não suportada';
-
-                if (totalParts === 1) {
-                    await sock.sendMessage(chat, { text: texto, mentions: allIds });
-                } else {
-                    for (let i = 0; i < totalParts; i++) {
-                        const inicio = i * MAX_MENCOES;
-                        const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                        const parteMembros = allIds.slice(inicio, fim);
-                        await sock.sendMessage(chat, { text: texto, mentions: parteMembros });
-                        if (i < totalParts - 1) await new Promise(r => setTimeout(r, 1500));
-                    }
-                }
-            }
+            );
 
             await reagir(sock, chat, msg.key.id, '✅');
             return;
         }
 
-        // ============================================================
-        // 🔥 SE NÃO TIVER MENSAGEM RESPONDIDA (SÓ TEXTO)
-        // ============================================================
+        // ========================================================
+        // CASO 2: TEXTO DIGITADO NO COMANDO
+        // ========================================================
+
         const textoDigitado = args.join(' ').trim();
 
         if (!textoDigitado) {
-            await enviarResposta(chat, sock,
-                `📌 *COMO USAR:*\n\n` +
-                `▸ Responda uma mensagem e use ${CONFIG.prefix}citar\n` +
-                `▸ Ou: ${CONFIG.prefix}citar <mensagem>\n\n` +
-                `💡 *Suporta:*\n` +
-                `📝 Texto, 🖼️ Imagem, 🎥 Vídeo, 🎵 Áudio, 🎨 Figurinha,\n` +
-                `📄 Documento, 📍 Localização, 👤 Contato, 📊 Enquete,\n` +
-                `🎁 Pacote de Figurinhas, 📅 Evento, 🔗 Link preview`,
+            await enviarResposta(
+                chat,
+                sock,
+                `📌 *COMO USAR:*
+
+▸ Responda uma mensagem e use ${CONFIG.prefix}citar
+
+▸ Ou escreva:
+${CONFIG.prefix}citar Olá, pessoal!
+
+💡 *SUPORTA:*
+📝 Texto
+🖼️ Imagens
+🎥 Vídeos
+🎵 Áudios
+🎨 Figurinhas
+📄 Documentos
+📍 Localizações
+👤 Contatos
+📊 Enquetes
+📦 Outros conteúdos compatíveis`,
                 msg
             );
+
             await reagir(sock, chat, msg.key.id, '❌');
             return;
         }
 
-        if (totalParts === 1) {
-            await sock.sendMessage(chat, {
-                text: textoDigitado,
-                mentions: allIds
-            }, { quoted: msg });
-        } else {
-            for (let i = 0; i < totalParts; i++) {
-                const inicio = i * MAX_MENCOES;
-                const fim = Math.min(inicio + MAX_MENCOES, allIds.length);
-                const parteMembros = allIds.slice(inicio, fim);
-
-                await sock.sendMessage(chat, {
-                    text: textoDigitado,
-                    mentions: parteMembros
-                }, { quoted: msg });
-
-                if (i < totalParts - 1) {
-                    await new Promise(resolve => setTimeout(resolve, 1500));
-                }
+        await enviarParaTodos(
+            sock,
+            chat,
+            allIds,
+            async parte => {
+                await enviarComContexto(
+                    sock,
+                    chat,
+                    {
+                        text: textoDigitado
+                    },
+                    parte,
+                    contextInfo,
+                    msg
+                );
             }
-        }
+        );
 
         await reagir(sock, chat, msg.key.id, '✅');
 
     } catch (error) {
         console.error('❌ Erro no citar:', error);
 
-        try {
-            const texto = args.join(' ').trim() || 'Mensagem citada';
-            const metadata = await sock.groupMetadata(chat);
-            const allIds = metadata.participants.map(p => p.id);
+        await enviarResposta(
+            chat,
+            sock,
+            `❌ Erro ao executar citar:\n${error.message}`,
+            msg
+        );
 
-            await sock.sendMessage(chat, {
-                text: texto,
-                mentions: allIds
-            }, { quoted: msg });
-
-            await reagir(sock, chat, msg.key.id, '✅');
-        } catch (e) {
-            await enviarResposta(chat, sock, `❌ Erro: ${error.message}`, msg);
-            await reagir(sock, chat, msg.key.id, '❌');
-        }
+        await reagir(sock, chat, msg.key.id, '❌');
     }
 }
 
 // ==================== EXPORTAR ====================
+
 module.exports = {
     initModule,
     cmdMarcaTodos,

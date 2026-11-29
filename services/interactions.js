@@ -2,7 +2,11 @@
 // services/interactions.js
 //
 // Interações com vídeos fixos (tapa, matar, beijar, abraçar, socar)
-// Baixa o GIF → Converte pra MP4 → Envia pro WhatsApp
+// Baixa o GIF → Converte pra MP4 → Salva PERMANENTE em disco → Envia
+//
+// 🔥 Os MP4 ficam em database/interactions/<acao>.mp4
+//    Baixa da internet UMA vez. Nas próximas, lê do disco.
+//    Nunca apaga (nem ao reiniciar o bot).
 // ============================================================
 
 const fetch = require('node-fetch');
@@ -12,11 +16,12 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const os = require('os');
 
-// ==================== TEMP DIR ====================
+// ==================== PASTAS ====================
 const TEMP_DIR = path.join(os.tmpdir(), 'jufufu_interactions');
+const PERM_DIR = path.join(__dirname, '..', 'database', 'interactions');
 
-if (!fs.existsSync(TEMP_DIR)) {
-    fs.mkdirSync(TEMP_DIR, { recursive: true });
+for (const d of [TEMP_DIR, PERM_DIR]) {
+    if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
 }
 
 // ==================== VÍDEOS FIXOS ====================
@@ -63,15 +68,13 @@ const FRASES = {
     ]
 };
 
-// ==================== CACHE DE MP4 ====================
-// 🔥 O cache guarda o MP4 já convertido (não o GIF)
+// ==================== CACHE EM MEMÓRIA (rápido) ====================
 const _cacheMp4 = new Map();
 const CACHE_TTL = 10 * 60 * 1000; // 10 minutos
 
 // ==================== CONVERTER GIF → MP4 ====================
 async function converterGifParaMp4(gifBuffer) {
     const id = crypto.randomBytes(8).toString('hex');
-
     const inputPath = path.join(TEMP_DIR, `inter-${id}.gif`);
     const outputPath = path.join(TEMP_DIR, `inter-${id}.mp4`);
 
@@ -80,86 +83,76 @@ async function converterGifParaMp4(gifBuffer) {
 
         await new Promise((resolve, reject) => {
             const ffmpeg = spawn('ffmpeg', [
-                '-y',
-                '-hide_banner',
-                '-loglevel', 'error',
+                '-y', '-hide_banner', '-loglevel', 'error',
                 '-i', inputPath,
-
-                // 🔥 CONVERSÃO PRA MP4 COMPATÍVEL COM WHATSAPP
                 '-movflags', 'faststart',
                 '-pix_fmt', 'yuv420p',
                 '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=20',
                 '-c:v', 'libx264',
                 '-preset', 'fast',
                 '-crf', '28',
-                '-an', // sem áudio
-
+                '-an',
                 outputPath
             ]);
-
             let stderr = '';
-
-            ffmpeg.stderr.on('data', chunk => {
-                stderr += chunk.toString();
-            });
-
+            ffmpeg.stderr.on('data', chunk => { stderr += chunk.toString(); });
             ffmpeg.on('error', reject);
-
             ffmpeg.on('close', code => {
-                if (code === 0) {
-                    resolve();
-                    return;
-                }
+                if (code === 0) return resolve();
                 reject(new Error(`FFmpeg falhou (${code})`));
             });
         });
 
         const mp4Buffer = await fs.promises.readFile(outputPath);
-
-        if (!mp4Buffer || mp4Buffer.length < 1000) {
-            throw new Error('MP4 inválido');
-        }
-
+        if (!mp4Buffer || mp4Buffer.length < 1000) throw new Error('MP4 inválido');
         return mp4Buffer;
-
     } finally {
         try { if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath); } catch (e) {}
         try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (e) {}
     }
 }
 
-// ==================== BAIXAR + CONVERTER ====================
+// ==================== BAIXAR + CONVERTER + SALVAR PERMANENTE ====================
 async function baixarEConverter(acao) {
-    // 🔥 VERIFICA CACHE
+    // 1) cache em memória (rápido)
     const cache = _cacheMp4.get(acao);
-    if (cache && Date.now() - cache.t < CACHE_TTL) {
-        return cache.buffer;
+    if (cache && Date.now() - cache.t < CACHE_TTL) return cache.buffer;
+
+    // 2) arquivo PERMANENTE em disco (nunca apaga)
+    const arquivoPerm = path.join(PERM_DIR, `${acao}.mp4`);
+    if (fs.existsSync(arquivoPerm)) {
+        try {
+            const buf = await fs.promises.readFile(arquivoPerm);
+            if (buf && buf.length > 1000) {
+                _cacheMp4.set(acao, { buffer: buf, t: Date.now() });
+                return buf;
+            }
+        } catch (_) { /* se corromper, rebaixa */ }
     }
 
+    // 3) baixar da internet (só na primeira vez)
     const videoUrl = VIDEOS_INTERACAO[acao];
     if (!videoUrl) return null;
 
-    // 🔥 BAIXA O GIF
     const res = await fetch(videoUrl);
-    if (!res.ok) {
-        throw new Error(`Erro ao baixar vídeo: ${res.status}`);
-    }
+    if (!res.ok) throw new Error(`Erro ao baixar vídeo: ${res.status}`);
 
     const gifBuffer = Buffer.from(await res.arrayBuffer());
+    if (!gifBuffer || gifBuffer.length < 1000) throw new Error('GIF vazio ou inválido');
 
-    if (!gifBuffer || gifBuffer.length < 1000) {
-        throw new Error('GIF vazio ou inválido');
-    }
-
-    // 🔥 CONVERTE PRA MP4
+    // 4) converte
     const mp4Buffer = await converterGifParaMp4(gifBuffer);
 
-    // 🔥 SALVA NO CACHE
-    _cacheMp4.set(acao, {
-        buffer: mp4Buffer,
-        t: Date.now()
-    });
+    // 5) salva PERMANENTE em disco
+    try {
+        await fs.promises.writeFile(arquivoPerm, mp4Buffer);
+        console.log(`✅ [interactions] ${acao}.mp4 salvo (${(mp4Buffer.length / 1024).toFixed(1)} KB) → database/interactions/`);
+    } catch (e) {
+        console.warn(`⚠️ [interactions] não consegui salvar ${acao}.mp4: ${e.message}`);
+    }
 
+    // 6) cache memória
+    _cacheMp4.set(acao, { buffer: mp4Buffer, t: Date.now() });
     return mp4Buffer;
 }
 
@@ -195,11 +188,7 @@ async function cmdInteracao(chat, sock, sender, msg, args, acao, enviarResposta,
                         const pLid = String(p.lid || '');
                         const pJid = String(p.jid || '');
 
-                        if (
-                            pId.includes(arg) ||
-                            pLid.includes(arg) ||
-                            pJid.includes(arg)
-                        ) {
+                        if (pId.includes(arg) || pLid.includes(arg) || pJid.includes(arg)) {
                             alvo = pId || pLid || pJid;
                             break;
                         }
@@ -316,5 +305,6 @@ module.exports = {
     cmdSocar,
     cmdListarInteracoes,
     VIDEOS_INTERACAO,
-    FRASES
+    FRASES,
+    baixarEConverter
 };

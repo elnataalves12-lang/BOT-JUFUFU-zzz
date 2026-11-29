@@ -19,8 +19,7 @@ const NOME_ORIGINAL = '𝙹𝚄𝙵𝚄𝙵𝚄-ᵇᵒᵗ-𝑧𝑧𝑧';
 const LINKS = {
     site_api: 'https://ju-api-web-app-dupli-k2zk.bolt.host/',
     site_oficial: 'https://animated-fun-guide.lovable.app/',
-    site_menus: 'https://quick-menu-bot.lovable.app/',
-    canal: 'https://whatsapp.com/channel/0029VbDHw0fAO7RBFTJ3rn1e',
+    get canal() { return require('../config.js').canalLink || '—'; },
     telegram: 'https://t.me/jufufu_zzz_u12_bot',
     github_whats: 'https://github.com/elnataalves12-lang/BOT-JUFUFU-zzz',
     github_insta: 'https://github.com/elnataalves12-lang/BOT-JUFUFU-Instagram-/tree/main'
@@ -181,9 +180,6 @@ ${donos.length > 0 ? donos.map(d => `┃ 👤 +${d}`).join('\n') : '┃ 📌 Nen
 
 ┃ 🤖 *Site Oficial do Bot:*
 ┃ ${LINKS.site_oficial}
-
-┃ 📋 *API dos Menus:*
-┃ ${LINKS.site_menus}
 
 ┃ ✈️ *Bot do Telegram:*
 ┃ ${LINKS.telegram}

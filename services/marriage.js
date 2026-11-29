@@ -1,5 +1,11 @@
 // ==================== SISTEMA DE CASAMENTO E SHIP ====================
 // services/marriage.js
+//
+// 🔥 NOVIDADES:
+//  - Prefixo dinâmico (CONFIG.prefix) nas mensagens
+//  - °aceitar / °recusar funcionam RESPONDENDO à mensagem do pedido
+//  - Pedido expira em 20 minutos (se não responder, precisa pedir de novo)
+// ============================================================
 
 const fs = require('fs');
 const path = require('path');
@@ -8,7 +14,9 @@ const path = require('path');
 const TEMP_DIR = path.join(process.cwd(), 'temp');
 if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR, { recursive: true });
 
-// ==================== FUNÇÕES AUXILIARES ====================
+const EXPIRA_MS = 20 * 60 * 1000; // 20 minutos
+
+// ==================== AUXILIARES ====================
 function getRandomInt(min, max) {
     return Math.floor(Math.random() * (max - min + 1)) + min;
 }
@@ -24,23 +32,40 @@ function getRandomShipEmoji() {
 
 function getRandomShipText() {
     const texts = [
-        '🌹 Perfeitos um para o outro!',
-        '💕 Combinação perfeita!',
-        '💖 Feitos para ficar juntos!',
-        '✨ O amor está no ar!',
-        '🌟 Uma dupla imbatível!',
-        '🌈 O destino os uniu!',
-        '💘 Casal do ano!',
-        '🥰 Que fofura!',
-        '❤️ Verdadeiro amor!',
-        '💞 Almas gêmeas!',
-        '🔥 Química pura!',
-        '💝 Romance verdadeiro!',
-        '💗 Amizade que virou amor!',
-        '🧡 Parceria perfeita!',
-        '💚 Harmonia total!'
+        '🌹 Perfeitos um para o outro!', '💕 Combinação perfeita!',
+        '💖 Feitos para ficar juntos!', '✨ O amor está no ar!',
+        '🌟 Uma dupla imbatível!', '🌈 O destino os uniu!',
+        '💘 Casal do ano!', '🥰 Que fofura!', '❤️ Verdadeiro amor!',
+        '💞 Almas gêmeas!', '🔥 Química pura!', '💝 Romance verdadeiro!',
+        '💗 Amizade que virou amor!', '🧡 Parceria perfeita!', '💚 Harmonia total!'
     ];
     return texts[Math.floor(Math.random() * texts.length)];
+}
+
+function prefixo(CONFIG) {
+    return (CONFIG && (CONFIG.prefix || CONFIG.prefixo)) || '°';
+}
+
+// ==================== EXPIRAÇÃO DOS PEDIDOS ====================
+// Remove pedidos com mais de 20 min automaticamente
+function limparPedidosExpirados(db) {
+    if (!db.proposals) return;
+    const agora = Date.now();
+    let removeu = false;
+    for (const key of Object.keys(db.proposals)) {
+        const p = db.proposals[key];
+        const ts = p?.date ? new Date(p.date).getTime() : 0;
+        if (!ts || (agora - ts) > EXPIRA_MS) {
+            delete db.proposals[key];
+            removeu = true;
+        }
+    }
+    return removeu;
+}
+
+function pedidoExpirado(p) {
+    if (!p?.date) return true;
+    return (Date.now() - new Date(p.date).getTime()) > EXPIRA_MS;
 }
 
 // ==================== INICIALIZAR DADOS ====================
@@ -54,13 +79,8 @@ function getMarriage(db, userId) {
     initMarriage(db);
     if (!db.marriage[userId]) {
         db.marriage[userId] = {
-            spouse: null,
-            marriedAt: null,
-            lovePoints: 0,
-            status: 'solteiro', // solteiro, namorando, noivo, casado
-            anniversary: null,
-            gifts: [],
-            messages: []
+            spouse: null, marriedAt: null, lovePoints: 0,
+            status: 'solteiro', anniversary: null, gifts: [], messages: []
         };
     }
     return db.marriage[userId];
@@ -71,10 +91,8 @@ function getShipping(db, userId1, userId2) {
     const key = [userId1, userId2].sort().join('_');
     if (!db.shipping[key]) {
         db.shipping[key] = {
-            user1: userId1,
-            user2: userId2,
-            compatibility: getRandomInt(0, 100),
-            shipCount: 0,
+            user1: userId1, user2: userId2,
+            compatibility: getRandomInt(0, 100), shipCount: 0,
             firstShip: new Date().toISOString(),
             lastShip: new Date().toISOString(),
             emoji: getRandomShipEmoji()
@@ -84,25 +102,45 @@ function getShipping(db, userId1, userId2) {
 }
 
 function salvarDB(db, DB_PATH) {
-    try {
-        fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
-    } catch (e) {
-        console.error('❌ Erro ao salvar DB:', e.message);
-    }
+    try { fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2)); }
+    catch (e) { console.error('❌ Erro ao salvar DB:', e.message); }
+}
+
+function gerarBarra(valor) {
+    const tamanho = 15;
+    const preenchido = Math.floor((valor / 100) * tamanho);
+    let barra = '';
+    for (let i = 0; i < tamanho; i++) barra += i < preenchido ? '▰' : '▱';
+    return barra;
+}
+
+// Extrai o "participant" da mensagem citada (quem enviou a msg que foi respondida)
+function getQuotedParticipant(msg) {
+    return msg.message?.extendedTextMessage?.contextInfo?.participant || null;
+}
+
+// Pega o texto da mensagem citada
+function getQuotedText(msg) {
+    return msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.conversation
+        || msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.extendedTextMessage?.text
+        || '';
 }
 
 // ==================== COMANDO °SHIP ====================
-async function cmdShip(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir) {
+async function cmdShip(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG) {
     initMarriage(db);
+    const P = prefixo(CONFIG);
 
     const mentionedJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
     const participantes = mentionedJid.filter(id => id !== sender);
 
+    // SHIP ALEATÓRIO
     if (participantes.length === 0) {
         try {
             const metadata = await sock.groupMetadata(chat);
-            const membros = metadata.participants.map(p => p.id).filter(id => id !== sender && id !== sock.user.id);
-            
+            const membros = metadata.participants.map(p => p.id)
+                .filter(id => id !== sender && id !== sock.user.id);
+
             if (membros.length < 2) {
                 await enviarResposta(chat, sock, '👥 Precisa de pelo menos 2 pessoas no grupo para ship aleatório!', msg);
                 return;
@@ -121,32 +159,22 @@ async function cmdShip(sock, chat, sender, msg, args, db, DB_PATH, enviarRespost
 
             const nome1 = user1.split('@')[0];
             const nome2 = user2.split('@')[0];
-            const emoji = ship.emoji;
-            const compat = ship.compatibility;
-            const barra = gerarBarra(compat);
-            const mensagem = getRandomShipText();
-
             const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 💕 **SHIP ALEATÓRIO**
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${emoji} @${nome1} ❤️ @${nome2}
+${ship.emoji} @${nome1} ❤️ @${nome2}
 
-┃ 📊 Compatibilidade: ${compat}%
-┃ ${barra}
-┃ 📝 ${mensagem}
+┃ 📊 Compatibilidade: ${ship.compatibility}%
+┃ ${gerarBarra(ship.compatibility)}
+┃ 📝 ${getRandomShipText()}
 ┃ 🔄 Ships totais: ${ship.shipCount}
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-            await sock.sendMessage(chat, { 
-                text: texto, 
-                mentions: [user1, user2] 
-            }, { quoted: msg });
-
+            await sock.sendMessage(chat, { text: texto, mentions: [user1, user2] }, { quoted: msg });
             await reagir(sock, chat, msg.key.id, '💕');
-
         } catch (error) {
             console.error('❌ Erro no ship aleatório:', error);
             await enviarResposta(chat, sock, '❌ Erro ao fazer ship aleatório!', msg);
@@ -154,6 +182,7 @@ ${emoji} @${nome1} ❤️ @${nome2}
         return;
     }
 
+    // SHIP COM 1 PESSOA
     if (participantes.length === 1) {
         const user1 = sender;
         const user2 = participantes[0];
@@ -172,84 +201,62 @@ ${emoji} @${nome1} ❤️ @${nome2}
 
         const nome1 = user1.split('@')[0];
         const nome2 = user2.split('@')[0];
-        const emoji = ship.emoji;
-        const compat = ship.compatibility;
-        const barra = gerarBarra(compat);
-        const mensagem = getRandomShipText();
-
         const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 💕 **SHIP**
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${emoji} @${nome1} ❤️ @${nome2}
+${ship.emoji} @${nome1} ❤️ @${nome2}
 
-┃ 📊 Compatibilidade: ${compat}%
-┃ ${barra}
-┃ 📝 ${mensagem}
+┃ 📊 Compatibilidade: ${ship.compatibility}%
+┃ ${gerarBarra(ship.compatibility)}
+┃ 📝 ${getRandomShipText()}
 ┃ 🔄 Ships totais: ${ship.shipCount}
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-        await sock.sendMessage(chat, { 
-            text: texto, 
-            mentions: [user1, user2] 
-        }, { quoted: msg });
-
+        await sock.sendMessage(chat, { text: texto, mentions: [user1, user2] }, { quoted: msg });
         await reagir(sock, chat, msg.key.id, '💕');
         return;
     }
 
-    if (participantes.length >= 2) {
-        const user1 = participantes[0];
-        const user2 = participantes[1];
+    // SHIP COM 2+ PESSOAS (usa as 2 primeiras)
+    const user1 = participantes[0];
+    const user2 = participantes[1];
+    const ship = getShipping(db, user1, user2);
+    ship.shipCount++;
+    ship.lastShip = new Date().toISOString();
+    ship.compatibility = getRandomInt(0, 100);
+    ship.emoji = getRandomShipEmoji();
+    salvarDB(db, DB_PATH);
 
-        const ship = getShipping(db, user1, user2);
-        ship.shipCount++;
-        ship.lastShip = new Date().toISOString();
-        ship.compatibility = getRandomInt(0, 100);
-        ship.emoji = getRandomShipEmoji();
-        salvarDB(db, DB_PATH);
-
-        const nome1 = user1.split('@')[0];
-        const nome2 = user2.split('@')[0];
-        const emoji = ship.emoji;
-        const compat = ship.compatibility;
-        const barra = gerarBarra(compat);
-        const mensagem = getRandomShipText();
-
-        const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
+    const nome1 = user1.split('@')[0];
+    const nome2 = user2.split('@')[0];
+    const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 💕 **SHIP**
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${emoji} @${nome1} ❤️ @${nome2}
+${ship.emoji} @${nome1} ❤️ @${nome2}
 
-┃ 📊 Compatibilidade: ${compat}%
-┃ ${barra}
-┃ 📝 ${mensagem}
+┃ 📊 Compatibilidade: ${ship.compatibility}%
+┃ ${gerarBarra(ship.compatibility)}
+┃ 📝 ${getRandomShipText()}
 ┃ 🔄 Ships totais: ${ship.shipCount}
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-        await sock.sendMessage(chat, { 
-            text: texto, 
-            mentions: [user1, user2] 
-        }, { quoted: msg });
-
-        await reagir(sock, chat, msg.key.id, '💕');
-    }
+    await sock.sendMessage(chat, { text: texto, mentions: [user1, user2] }, { quoted: msg });
+    await reagir(sock, chat, msg.key.id, '💕');
 }
 
 // ==================== COMANDO °SHIPTOP ====================
-async function cmdShipTop(sock, chat, msg, db, enviarResposta) {
+async function cmdShipTop(sock, chat, msg, db, enviarResposta, CONFIG) {
     initMarriage(db);
 
     const ships = Object.entries(db.shipping || {})
         .map(([key, data]) => ({
-            key,
-            user1: data.user1,
-            user2: data.user2,
+            key, user1: data.user1, user2: data.user2,
             compatibility: data.compatibility || 0,
             shipCount: data.shipCount || 0,
             emoji: data.emoji || '💕'
@@ -258,7 +265,7 @@ async function cmdShipTop(sock, chat, msg, db, enviarResposta) {
         .slice(0, 10);
 
     if (ships.length === 0) {
-        await enviarResposta(chat, sock, '📊 Nenhum ship registrado ainda! Use °ship @user @user', msg);
+        await enviarResposta(chat, sock, `📊 Nenhum ship registrado ainda! Use ${prefixo(CONFIG)}ship @user @user`, msg);
         return;
     }
 
@@ -270,30 +277,60 @@ async function cmdShipTop(sock, chat, msg, db, enviarResposta) {
         const medalha = index === 0 ? '👑' : index === 1 ? '🥇' : index === 2 ? '🥈' : index === 3 ? '🥉' : `${index+1}°`;
         const nome1 = ship.user1.split('@')[0];
         const nome2 = ship.user2.split('@')[0];
-        const barra = gerarBarra(ship.compatibility);
-        
         texto += `\n┃ ${medalha} ${ship.emoji} @${nome1} ❤️ @${nome2}
 ┃    Compatibilidade: ${ship.compatibility}%
-┃    ${barra}
+┃    ${gerarBarra(ship.compatibility)}
 ┃    Ships: ${ship.shipCount}\n`;
     });
 
     texto += `\n╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
     const mentions = ships.flatMap(s => [s.user1, s.user2]);
     await sock.sendMessage(chat, { text: texto, mentions }, { quoted: msg });
 }
 
-// ==================== COMANDO °PEDIR (PEDIDO DE CASAMENTO) ====================
-async function cmdPedir(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir) {
+// ==================== BUSCAR PEDIDO PENDENTE PARA A PESSOA ====================
+// Procura QUALQUER pedido pending direcionado a "sender" e não expirado.
+// Se achar mais de um, pega o mais recente.
+function acharPedidoPendente(db, sender) {
     initMarriage(db);
+    const agora = Date.now();
+    let melhor = null;
 
+    for (const [key, p] of Object.entries(db.proposals || {})) {
+        if (!p || p.to !== sender) continue;
+        if (p.status !== 'pending') continue;
+        if (pedidoExpirado(p)) { delete db.proposals[key]; continue; }
+        const ts = new Date(p.date).getTime();
+        if (!melhor || ts > melhor.ts) melhor = { key, proposal: p, ts };
+    }
+
+    return melhor; // { key, proposal, ts } ou null
+}
+
+// ==================== COMANDO °PEDIR ====================
+async function cmdPedir(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG) {
+    initMarriage(db);
+    limparPedidosExpirados(db);
+    const P = prefixo(CONFIG);
+
+    // 1) Tenta por MENÇÃO
     const mentionedJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-    const alvo = mentionedJid[0];
+    let alvo = mentionedJid[0] || null;
+
+    // 2) Se não tem menção, tenta por RESPOSTA (quem enviou a msg citada)
+    if (!alvo) {
+        const quotedParticipant = msg.message?.extendedTextMessage?.contextInfo?.participant;
+        if (quotedParticipant && quotedParticipant !== sender) alvo = quotedParticipant;
+    }
 
     if (!alvo) {
-        await enviarResposta(chat, sock, '📌 Marque a pessoa: °pedir @usuario', msg);
+        await enviarResposta(chat, sock,
+            `📌 Marque a pessoa ou responda uma mensagem dela:\n` +
+            `   ${P}pedir @usuario  ou  (responder) ${P}pedir`,
+            msg
+        );
         return;
     }
 
@@ -302,10 +339,9 @@ async function cmdPedir(sock, chat, sender, msg, args, db, DB_PATH, enviarRespos
         return;
     }
 
-    // Verifica se o usuário já é casado
     const userMarriage = getMarriage(db, sender);
     if (userMarriage.status === 'casado') {
-        await enviarResposta(chat, sock, '❌ Você já é casado! Use °divorciar para se separar.', msg);
+        await enviarResposta(chat, sock, `❌ Você já é casado! Use ${P}divorciar para se separar.`, msg);
         return;
     }
 
@@ -315,129 +351,122 @@ async function cmdPedir(sock, chat, sender, msg, args, db, DB_PATH, enviarRespos
         return;
     }
 
-    // Verifica se já tem pedido pendente
+    // Já pediu? (ainda pendente e não expirado)
     const userKey = `proposal_${sender}_${alvo}`;
-    
-    if (db.proposals[userKey]) {
-        await enviarResposta(chat, sock, '⏳ Você já fez um pedido para essa pessoa! Aguarde a resposta.', msg);
+    if (db.proposals[userKey] && !pedidoExpirado(db.proposals[userKey])) {
+        await enviarResposta(chat, sock, '⏳ Você já fez um pedido para essa pessoa! Aguarde ela responder.', msg);
         return;
     }
 
-    // Verifica se a pessoa já pediu você
+    // A pessoa já te pediu? (pendente e não expirado)
     const targetKey = `proposal_${alvo}_${sender}`;
-    if (db.proposals[targetKey]) {
-        await enviarResposta(chat, sock, `💕 @${alvo.split('@')[0]} já te pediu em casamento! Use °aceitar @${alvo.split('@')[0]}`, msg, [alvo]);
+    if (db.proposals[targetKey] && !pedidoExpirado(db.proposals[targetKey])) {
+        await enviarResposta(chat, sock,
+            `💕 @${alvo.split('@')[0]} já te pediu em casamento!\n` +
+            `👉 Basta mandar *${P}aceitar* ou *${P}recusar*`,
+            msg, [alvo]
+        );
         return;
     }
 
-    // Faz o pedido
+    // Cria o pedido
     db.proposals[userKey] = {
-        from: sender,
-        to: alvo,
+        from: sender, to: alvo,
         date: new Date().toISOString(),
-        status: 'pending'
+        status: 'pending',
+        expiresAt: Date.now() + EXPIRA_MS
     };
     salvarDB(db, DB_PATH);
 
     const nome1 = sender.split('@')[0];
     const nome2 = alvo.split('@')[0];
     const emojis = ['💍', '💒', '💕', '💖', '💗', '💝', '✨', '🌟', '🌈', '💞', '💘', '🥰'];
+    const emoji = emojis[Math.floor(Math.random() * emojis.length)];
 
     const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 💍 **PEDIDO DE CASAMENTO**
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${emojis[Math.floor(Math.random() * emojis.length)]} @${nome1} pediu @${nome2} em casamento!
+${emoji} @${nome1} pediu @${nome2} em casamento!
 
-┃ 📝 **O que fazer:**
-┃ ✅ °aceitar @${nome1} - Para aceitar
-┃ ❌ °recusar @${nome1} - Para recusar
-
-┃ 📅 Pedido feito em: ${formatarData(new Date())}
-┃ ⏰ Expira em: 24 horas
+┃ 📝 **Como responder:**
+┃ @${nome2}, basta mandar:
+┃   *${P}aceitar*   ou   *${P}recusar*
+┃ (sem precisar marcar ninguém)
+┃
+┃ ⏰ Expira em: 20 minutos
+┃ 📅 ${formatarData(new Date())}
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-    await sock.sendMessage(chat, { 
-        text: texto, 
-        mentions: [sender, alvo] 
-    }, { quoted: msg });
-
+    await sock.sendMessage(chat, { text: texto, mentions: [sender, alvo] }, { quoted: msg });
     await reagir(sock, chat, msg.key.id, '💌');
 }
 
 // ==================== COMANDO °ACEITAR ====================
-async function cmdAceitar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir) {
+async function cmdAceitar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG) {
     initMarriage(db);
+    limparPedidosExpirados(db);
+    const P = prefixo(CONFIG);
 
-    const mentionedJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-    const alvo = mentionedJid[0];
+    // Procura QUALQUER pedido pendente para essa pessoa
+    const achado = acharPedidoPendente(db, sender);
 
-    if (!alvo) {
-        await enviarResposta(chat, sock, '📌 Marque a pessoa que te pediu: °aceitar @usuario', msg);
+    if (!achado) {
+        await enviarResposta(chat, sock,
+            `📭 Você não tem nenhum pedido de casamento pendente!\n` +
+            `(se já passou de 20 minutos, o pedido expirou — peça para a pessoa pedir de novo)`,
+            msg
+        );
         return;
     }
 
-    // Verifica se existe o pedido
-    const proposalKey = `proposal_${alvo}_${sender}`;
-    const proposal = db.proposals[proposalKey];
+    const proposal = achado.proposal;
+    const from = proposal.from;
+    const to = proposal.to;
 
-    if (!proposal) {
-        await enviarResposta(chat, sock, `❌ @${alvo.split('@')[0]} não te pediu em casamento!`, msg, [alvo]);
-        return;
-    }
-
-    if (proposal.status !== 'pending') {
-        await enviarResposta(chat, sock, '⏳ Este pedido já foi respondido!', msg);
-        return;
-    }
-
-    // Verifica se o remetente ainda é válido
-    const fromMarriage = getMarriage(db, alvo);
+    const fromMarriage = getMarriage(db, from);
     if (fromMarriage.status === 'casado') {
-        await enviarResposta(chat, sock, `❌ @${alvo.split('@')[0]} já se casou com outra pessoa!`, msg, [alvo]);
-        delete db.proposals[proposalKey];
+        await enviarResposta(chat, sock, `❌ @${from.split('@')[0]} já se casou com outra pessoa!`, msg, [from]);
+        delete db.proposals[achado.key];
         salvarDB(db, DB_PATH);
         return;
     }
 
-    const toMarriage = getMarriage(db, sender);
+    const toMarriage = getMarriage(db, to);
     if (toMarriage.status === 'casado') {
         await enviarResposta(chat, sock, '❌ Você já é casado(a)!', msg);
-        delete db.proposals[proposalKey];
+        delete db.proposals[achado.key];
         salvarDB(db, DB_PATH);
         return;
     }
 
-    // ACEITA O CASAMENTO
     proposal.status = 'accepted';
-    
+
     fromMarriage.status = 'casado';
-    fromMarriage.spouse = sender;
+    fromMarriage.spouse = to;
     fromMarriage.marriedAt = new Date().toISOString();
     fromMarriage.anniversary = new Date().toISOString();
     fromMarriage.lovePoints = 50;
 
     toMarriage.status = 'casado';
-    toMarriage.spouse = alvo;
+    toMarriage.spouse = from;
     toMarriage.marriedAt = new Date().toISOString();
     toMarriage.anniversary = new Date().toISOString();
     toMarriage.lovePoints = 50;
 
-    // Remove o pedido
-    delete db.proposals[proposalKey];
+    delete db.proposals[achado.key];
     salvarDB(db, DB_PATH);
 
-    const nome1 = alvo.split('@')[0];
-    const nome2 = sender.split('@')[0];
     const emojis = ['💍', '💒', '🎉', '🥂', '💕', '💖', '💗', '💝', '✨', '🌟', '🌈', '🎊', '🎇', '💞', '💘'];
+    const emoji = emojis[Math.floor(Math.random() * emojis.length)];
 
     const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 💍 **CASAMENTO REALIZADO!**
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${emojis[Math.floor(Math.random() * emojis.length)]} @${nome1} 💕 @${nome2}
+${emoji} @${from.split('@')[0]} 💕 @${to.split('@')[0]}
 
 ┃ 🎉 PARABÉNS! Vocês estão casados!
 ┃ 💒 Que sejam muito felizes!
@@ -445,62 +474,49 @@ ${emojis[Math.floor(Math.random() * emojis.length)]} @${nome1} 💕 @${nome2}
 ┃ 💝 Amor: 50 pontos
 
 ┃ 📌 Comandos:
-┃ °amor @${nome2} - Ver amor
-┃ °divorciar - Se separar
+┃ ${P}amor @${to.split('@')[0]} - Ver amor
+┃ ${P}divorciar - Se separar
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-    await sock.sendMessage(chat, { 
-        text: texto, 
-        mentions: [alvo, sender] 
-    }, { quoted: msg });
-
+    await sock.sendMessage(chat, { text: texto, mentions: [from, to] }, { quoted: msg });
     await reagir(sock, chat, msg.key.id, '💍');
 }
 
 // ==================== COMANDO °RECUSAR ====================
-async function cmdRecusar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir) {
+async function cmdRecusar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG) {
     initMarriage(db);
+    limparPedidosExpirados(db);
+    const P = prefixo(CONFIG);
 
-    const mentionedJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-    const alvo = mentionedJid[0];
+    // Procura QUALQUER pedido pendente para essa pessoa
+    const achado = acharPedidoPendente(db, sender);
 
-    if (!alvo) {
-        await enviarResposta(chat, sock, '📌 Marque a pessoa que te pediu: °recusar @usuario', msg);
+    if (!achado) {
+        await enviarResposta(chat, sock,
+            `📭 Você não tem nenhum pedido de casamento pendente!\n` +
+            `(se já passou de 20 minutos, o pedido expirou — peça para a pessoa pedir de novo)`,
+            msg
+        );
         return;
     }
 
-    // Verifica se existe o pedido
-    const proposalKey = `proposal_${alvo}_${sender}`;
-    const proposal = db.proposals[proposalKey];
+    const proposal = achado.proposal;
+    const from = proposal.from;
 
-    if (!proposal) {
-        await enviarResposta(chat, sock, `❌ @${alvo.split('@')[0]} não te pediu em casamento!`, msg, [alvo]);
-        return;
-    }
-
-    if (proposal.status !== 'pending') {
-        await enviarResposta(chat, sock, '⏳ Este pedido já foi respondido!', msg);
-        return;
-    }
-
-    // RECUSA O CASAMENTO
     proposal.status = 'rejected';
-    
-    // Remove o pedido
-    delete db.proposals[proposalKey];
+    delete db.proposals[achado.key];
     salvarDB(db, DB_PATH);
 
-    const nome1 = alvo.split('@')[0];
-    const nome2 = sender.split('@')[0];
     const emojis = ['💔', '😢', '😭', '💀', '😿', '🥀', '💧', '😞', '💫'];
+    const emoji = emojis[Math.floor(Math.random() * emojis.length)];
 
     const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
 ┃ 💔 **PEDIDO RECUSADO**
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
 
-${emojis[Math.floor(Math.random() * emojis.length)]} @${nome2} recusou o pedido de @${nome1}
+${emoji} @${sender.split('@')[0]} recusou o pedido de @${from.split('@')[0]}
 
 ┃ 📝 "Não é você, sou eu..."
 ┃ 💔 Coração partido!
@@ -508,26 +524,21 @@ ${emojis[Math.floor(Math.random() * emojis.length)]} @${nome2} recusou o pedido 
 ┃ 📅 ${formatarData(new Date())}
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-    await sock.sendMessage(chat, { 
-        text: texto, 
-        mentions: [alvo, sender] 
-    }, { quoted: msg });
-
+    await sock.sendMessage(chat, { text: texto, mentions: [from, sender] }, { quoted: msg });
     await reagir(sock, chat, msg.key.id, '💔');
 }
 
 // ==================== COMANDO °PEDIDOS ====================
-async function cmdPedidos(sock, chat, sender, msg, db, enviarResposta) {
+async function cmdPedidos(sock, chat, sender, msg, db, enviarResposta, CONFIG) {
     initMarriage(db);
+    limparPedidosExpirados(db);
+    const P = prefixo(CONFIG);
 
     const pedidos = Object.entries(db.proposals || {})
-        .filter(([key, data]) => data.to === sender && data.status === 'pending')
-        .map(([key, data]) => ({
-            from: data.from,
-            date: data.date
-        }));
+        .filter(([key, data]) => data.to === sender && data.status === 'pending' && !pedidoExpirado(data))
+        .map(([key, data]) => ({ from: data.from, date: data.date }));
 
     if (pedidos.length === 0) {
         await enviarResposta(chat, sock, '📭 Você não tem pedidos de casamento pendentes!', msg);
@@ -543,32 +554,27 @@ async function cmdPedidos(sock, chat, sender, msg, db, enviarResposta) {
         const data = formatarData(pedido.date);
         texto += `\n┃ ${index+1}° @${nome}
 ┃    📅 ${data}
-┃    ✅ °aceitar @${nome}
-┃    ❌ °recusar @${nome}\n`;
+┃    ↪️ Responda a mensagem dele com
+┃    *${P}aceitar* ou *${P}recusar*\n`;
     });
 
     texto += `\n╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
     const mentions = pedidos.map(p => p.from);
     await sock.sendMessage(chat, { text: texto, mentions }, { quoted: msg });
 }
 
 // ==================== COMANDO °CASADOS ====================
-async function cmdCasados(sock, chat, msg, db, enviarResposta) {
+async function cmdCasados(sock, chat, msg, db, enviarResposta, CONFIG) {
     initMarriage(db);
 
     const casados = Object.entries(db.marriage || {})
         .filter(([id, data]) => data.status === 'casado')
-        .map(([id, data]) => ({
-            user: id,
-            spouse: data.spouse,
-            marriedAt: data.marriedAt,
-            lovePoints: data.lovePoints || 0
-        }));
+        .map(([id, data]) => ({ user: id, spouse: data.spouse, marriedAt: data.marriedAt, lovePoints: data.lovePoints || 0 }));
 
     if (casados.length === 0) {
-        await enviarResposta(chat, sock, '📊 Nenhum casal ainda! Use °pedir @user para começar.', msg);
+        await enviarResposta(chat, sock, `📊 Nenhum casal ainda! Use ${prefixo(CONFIG)}pedir @user para começar.`, msg);
         return;
     }
 
@@ -581,42 +587,39 @@ async function cmdCasados(sock, chat, msg, db, enviarResposta) {
         const nome2 = casal.spouse.split('@')[0];
         const data = casal.marriedAt ? formatarData(casal.marriedAt) : 'N/A';
         const coracoes = casal.lovePoints > 0 ? '❤️'.repeat(Math.min(5, Math.floor(casal.lovePoints / 20))) : '💔';
-        
         texto += `\n┃ ${index+1}° @${nome1} 💕 @${nome2}
 ┃    💍 Desde: ${data}
 ┃    💝 ${coracoes} (${casal.lovePoints} pts)\n`;
     });
 
     texto += `\n╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
     const mentions = casados.flatMap(c => [c.user, c.spouse]);
     await sock.sendMessage(chat, { text: texto, mentions }, { quoted: msg });
 }
 
 // ==================== COMANDO °DIVORCIAR ====================
-async function cmdDivorciar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir) {
+async function cmdDivorciar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG) {
     initMarriage(db);
+    const P = prefixo(CONFIG);
 
     const userMarriage = getMarriage(db, sender);
     if (userMarriage.status !== 'casado') {
-        await enviarResposta(chat, sock, '❌ Você não é casado! Use °pedir @user para se casar.', msg);
+        await enviarResposta(chat, sock, `❌ Você não é casado! Use ${P}pedir @user para se casar.`, msg);
         return;
     }
 
     const spouse = userMarriage.spouse;
     const spouseMarriage = getMarriage(db, spouse);
 
-    // Confirmação
     if (args[0]?.toLowerCase() === 'confirmar') {
         userMarriage.status = 'solteiro';
         userMarriage.spouse = null;
         userMarriage.lovePoints = 0;
-
         spouseMarriage.status = 'solteiro';
         spouseMarriage.spouse = null;
         spouseMarriage.lovePoints = 0;
-
         salvarDB(db, DB_PATH);
 
         const texto = `╭━━━━━━━━━━━━━━━━━━━━━⬢
@@ -629,13 +632,9 @@ async function cmdDivorciar(sock, chat, sender, msg, args, db, DB_PATH, enviarRe
 ┃ 😢 Fim de uma história...
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-        await sock.sendMessage(chat, { 
-            text: texto, 
-            mentions: [sender, spouse] 
-        }, { quoted: msg });
-
+        await sock.sendMessage(chat, { text: texto, mentions: [sender, spouse] }, { quoted: msg });
         await reagir(sock, chat, msg.key.id, '💔');
         return;
     }
@@ -646,21 +645,17 @@ async function cmdDivorciar(sock, chat, sender, msg, args, db, DB_PATH, enviarRe
 
 😢 @${sender.split('@')[0]} quer se divorciar de @${spouse.split('@')[0]}!
 
-┃ ⚠️ Confirme: °divorciar confirmar
+┃ ⚠️ Confirme: ${P}divorciar confirmar
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-    await sock.sendMessage(chat, { 
-        text: textoConfirm, 
-        mentions: [sender, spouse] 
-    }, { quoted: msg });
-
+    await sock.sendMessage(chat, { text: textoConfirm, mentions: [sender, spouse] }, { quoted: msg });
     await reagir(sock, chat, msg.key.id, '⚠️');
 }
 
 // ==================== COMANDO °AMOR ====================
-async function cmdAmor(sock, chat, sender, msg, args, db, enviarResposta) {
+async function cmdAmor(sock, chat, sender, msg, args, db, enviarResposta, CONFIG) {
     initMarriage(db);
 
     const mentionedJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
@@ -669,8 +664,7 @@ async function cmdAmor(sock, chat, sender, msg, args, db, enviarResposta) {
     const marriage = getMarriage(db, alvo);
 
     if (marriage.status !== 'casado') {
-        const nome = alvo.split('@')[0];
-        await enviarResposta(chat, sock, `💔 @${nome} está solteiro(a)!`, msg, [alvo]);
+        await enviarResposta(chat, sock, `💔 @${alvo.split('@')[0]} está solteiro(a)!`, msg, [alvo]);
         return;
     }
 
@@ -693,23 +687,21 @@ async function cmdAmor(sock, chat, sender, msg, args, db, enviarResposta) {
 ┃ 📅 ${formatarData(new Date())}
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-    await sock.sendMessage(chat, { 
-        text: texto, 
-        mentions: [alvo, spouse] 
-    }, { quoted: msg });
+    await sock.sendMessage(chat, { text: texto, mentions: [alvo, spouse] }, { quoted: msg });
 }
 
 // ==================== COMANDO °PRESENTEAR ====================
-async function cmdPresentear(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir) {
+async function cmdPresentear(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG) {
     initMarriage(db);
+    const P = prefixo(CONFIG);
 
     const mentionedJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
     const alvo = mentionedJid[0];
 
     if (!alvo) {
-        await enviarResposta(chat, sock, '📌 Marque a pessoa: °presentear @usuario', msg);
+        await enviarResposta(chat, sock, `📌 Marque a pessoa: ${P}presentear @usuario`, msg);
         return;
     }
 
@@ -721,19 +713,11 @@ async function cmdPresentear(sock, chat, sender, msg, args, db, DB_PATH, enviarR
 
     const spouseMarriage = getMarriage(db, alvo);
     const pontos = getRandomInt(5, 20);
-    
     marriage.lovePoints += pontos;
     spouseMarriage.lovePoints += pontos;
 
-    // Registra o presente
     if (!marriage.gifts) marriage.gifts = [];
-    marriage.gifts.push({
-        from: sender,
-        to: alvo,
-        points: pontos,
-        date: new Date().toISOString()
-    });
-
+    marriage.gifts.push({ from: sender, to: alvo, points: pontos, date: new Date().toISOString() });
     salvarDB(db, DB_PATH);
 
     const nome1 = sender.split('@')[0];
@@ -750,44 +734,17 @@ ${emojis[Math.floor(Math.random() * emojis.length)]} @${nome1} deu um presente p
 ┃ 💕 Amor total: ${marriage.lovePoints} pts
 
 ╰━━━━━━━━━━━━━━━━━━━━━⬢
-『 JUFUFU Bot 』`;
+『 ${CONFIG.botNome || 'JUFUFU Bot'} 』`;
 
-    await sock.sendMessage(chat, { 
-        text: texto, 
-        mentions: [sender, alvo] 
-    }, { quoted: msg });
-
+    await sock.sendMessage(chat, { text: texto, mentions: [sender, alvo] }, { quoted: msg });
     await reagir(sock, chat, msg.key.id, '🎁');
-}
-
-// ==================== FUNÇÃO AUXILIAR ====================
-function gerarBarra(valor) {
-    const tamanho = 15;
-    const preenchido = Math.floor((valor / 100) * tamanho);
-    let barra = '';
-    for (let i = 0; i < tamanho; i++) {
-        if (i < preenchido) {
-            barra += '▰';
-        } else {
-            barra += '▱';
-        }
-    }
-    return barra;
 }
 
 // ==================== EXPORTAR ====================
 module.exports = {
-    cmdShip,
-    cmdShipTop,
-    cmdPedir,
-    cmdAceitar,
-    cmdRecusar,
-    cmdPedidos,
-    cmdCasados,
-    cmdDivorciar,
-    cmdAmor,
-    cmdPresentear,
-    getMarriage,
-    getShipping,
-    initMarriage
+    cmdShip, cmdShipTop, cmdPedir, cmdAceitar, cmdRecusar,
+    cmdPedidos, cmdCasados, cmdDivorciar, cmdAmor, cmdPresentear,
+    getMarriage, getShipping, initMarriage,
+    limparPedidosExpirados, pedidoExpirado,
+    EXPIRA_MS
 };

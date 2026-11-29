@@ -26,7 +26,6 @@ const { cmdGerarImagem } = require('./services/imageAI.js');
 const { processarAntiLinkSupremo } = require('./services/antiLinkSupremo.js');
 const { cmdTts } = require('./services/tts.js');
 const { cmdAllGlb } = require('./services/allglb.js');
-const { cmdRevelar } = require('./services/revelar.js');
 const { verificarBlacklistNaEntrada } = require('./services/blacklistJoin.js');
 const { cmdCriador } = require('./services/criador.js');
 const { cmdPdf } = require('./services/pdf.js');
@@ -40,7 +39,11 @@ const { cmdGpt } = require('./services/gpt.js');
 const { cmdGemini } = require('./services/gemini.js');
 const { cmdLinkGrupo } = require('./services/linkGroup.js');
 const { cmdCv } = require('./services/cvImagem.js');
-const { pegarJidCanal, montarContextoEncaminhamento } = require('./services/canal.js');
+const { pegarJidCanal, montarContextoEncaminhamento, verificarCanalNaInicializacao } = require('./services/canal.js');
+const { initModule: initAntiFlood } = require('./services/antiFlood.js');
+const { initModule: initAntiProtecao } = require('./services/antiProtecao.js');
+const ENVIO = require('./services/envio.js');
+const { cmdFSom } = require('./services/stickerSound.js');
 
 // ==================== INÍCIO DO BOT ====================
 global.inicioBot = Date.now();
@@ -220,7 +223,21 @@ const {
     cmdTextPro 
 } = require('./services/morie.js');
 
+// ==================== IMPORTAÇÕES ====================
+const {
+    cmdMorder,
+    cmdLamber,
+    cmdChutar,
+    cmdEmpurrar,
+    cmdAcariciar,
+    cmdDancar
+} = require('./services/interactions-extra');
 
+// ==================== IMPORTAÇÕES ====================
+const {
+    cmdRankRico, cmdRankPobre, cmdRankInteligente,
+    cmdRankBurro, cmdRankChato, cmdRankCheiroso
+} = require('./services/rankings');
 
 const DB_PATH = path.join(process.cwd(), 'database.json');
 if (fs.existsSync(DB_PATH)) {
@@ -230,13 +247,18 @@ if (fs.existsSync(DB_PATH)) {
   } catch(e) { console.error('Erro ao carregar DB'); }
 }
 
-function salvarDB() {
-  try {
-    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
-  } catch(e) { 
-    console.error('Erro ao salvar DB:', e.message); 
-  }
+// 🔥 Salvamento agrupado: grava no disco no máximo 1x a cada 3s (muito mais rápido)
+let _dbTimer = null;
+function salvarDBAgora() {
+  if (_dbTimer) { clearTimeout(_dbTimer); _dbTimer = null; }
+  try { fs.writeFileSync(DB_PATH, JSON.stringify(db)); }
+  catch(e) { console.error('Erro ao salvar DB:', e.message); }
 }
+function salvarDB() {
+  if (_dbTimer) return;
+  _dbTimer = setTimeout(salvarDBAgora, 3000);
+}
+for (const sig of ['exit', 'SIGINT', 'SIGTERM']) process.on(sig, () => { salvarDBAgora(); if (sig !== 'exit') process.exit(0); });
 
 // 🔥 EXPÕE O DB GLOBALMENTE (pra outros módulos acessarem)
 global.db = db;
@@ -377,6 +399,10 @@ const {
 } = require('./services/antiMidiaNormal.js');
 
 initVisuUnica(db, salvarDB, verificarAdmin, isDono, CONFIG);
+
+const antiFlood = initAntiFlood(db, salvarDB, verificarAdmin, isDono, CONFIG);
+
+const antiProtecao = initAntiProtecao(db, salvarDB, verificarAdmin, isDono, CONFIG);
 
 // ==================== IMPORTAÇÕES ====================
 const {
@@ -542,9 +568,21 @@ const emojiSticker = '🎨';
 // ==================== ENVIO DE RESPOSTAS ====================
 async function enviarResposta(chat, sock, texto, quoted, mentions = []) {
     // 🔥 PEGA O LINK DO CONFIG
-    const canalLink = CONFIG.canalLink || 'https://whatsapp.com/channel/0029VbDHw0fAO7RBFTJ3rn1e';
+    const canalLink = CONFIG.canalLink;
     const msgFinal = texto;
-    
+
+    // 🛡️ MODO SEGURO (padrão): texto normal encaminhado do canal, sem botões.
+    // Botões "nativos" em número comum aumentam o risco de banimento.
+    if (!CONFIG.botoesNasRespostas) {
+        const rodape = `\n\n> ${CONFIG.botNome}`;
+        try { return await sock.sendMessage(chat, { text: msgFinal + rodape, mentions }, { quoted }); }
+        catch (e) {
+            try { return await sock.sendMessage(chat, { text: msgFinal + rodape, mentions }); }
+            catch (e2) { console.error('❌ Erro ao enviar mensagem:', e2.message); }
+        }
+        return;
+    }
+
     try {
         // 🔥 TENTA ENVIAR COM BOTÕES
         const { generateWAMessageFromContent } = require('@whiskeysockets/baileys');
@@ -860,28 +898,55 @@ async function enviarMidiaComMencao(sock, chat, quoted, buffer, mentions, texto)
 
 // ==================== CRIAR FIGURINHA ====================
 async function criarFigurinha(chat, sock, sender, msg) {
-    // 🔥 PEGA A MÍDIA RESPONDIDA (se tiver)
-    const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    const contextInfoMsg =
+        msg.message?.extendedTextMessage?.contextInfo;
 
-    // 🔥 PEGA A MÍDIA DA PRÓPRIA MENSAGEM (se tiver)
-    const midiaAtual = msg.message?.imageMessage || msg.message?.videoMessage;
+    const quoted = contextInfoMsg?.quotedMessage;
+    const midiaAtual =
+        msg.message?.imageMessage ||
+        msg.message?.videoMessage;
 
-    // 🔥 DEFINE DE ONDE VAI PEGAR A MÍDIA
     let midiaFonte = null;
     let tipoMidia = null;
+    let mediaKey = null;
 
     if (quoted && (quoted.imageMessage || quoted.videoMessage)) {
-        // ✅ CASO 1: RESPONDENDO UMA MÍDIA
         midiaFonte = quoted;
         tipoMidia = quoted.imageMessage ? 'image' : 'video';
+
+        if (!contextInfoMsg?.stanzaId) {
+            throw new Error('Não foi possível identificar a mensagem original da mídia.');
+        }
+
+        mediaKey = {
+            remoteJid: chat,
+            fromMe: false,
+            id: contextInfoMsg.stanzaId,
+            participant: contextInfoMsg.participant
+        };
+
+        // Identifica se a mídia respondida foi enviada pelo próprio bot
+        const participante = contextInfoMsg.participant;
+        const botJids = [
+            sock.user?.id,
+            sock.user?.lid
+        ].filter(Boolean);
+
+        if (participante && botJids.includes(participante)) {
+            mediaKey.fromMe = true;
+        }
+
     } else if (midiaAtual) {
-        // ✅ CASO 2: ENVIANDO MÍDIA COM O COMANDO
         midiaFonte = msg.message;
         tipoMidia = msg.message.imageMessage ? 'image' : 'video';
+
+        mediaKey = msg.key;
+
     } else {
-        // ❌ NENHUMA MÍDIA
-        await enviarResposta(chat, sock,
-            '⚠️ Envie uma foto/vídeo (até 10s) com °sticker\n' +
+        await enviarResposta(
+            chat,
+            sock,
+            '⚠️ Envie uma foto/vídeo (até 10 segundos) com °sticker\n' +
             '📌 Ou responda uma mídia com °sticker',
             msg
         );
@@ -891,11 +956,16 @@ async function criarFigurinha(chat, sock, sender, msg) {
     const isImage = tipoMidia === 'image';
     const isVideo = tipoMidia === 'video';
 
-    // 🔥 VERIFICA DURAÇÃO DO VÍDEO
     if (isVideo) {
         const seconds = midiaFonte.videoMessage?.seconds;
+
         if (seconds > 10) {
-            await enviarResposta(chat, sock, '⚠️ O vídeo tem mais de 10 segundos!', msg);
+            await enviarResposta(
+                chat,
+                sock,
+                '⚠️ O vídeo tem mais de 10 segundos!',
+                msg
+            );
             return;
         }
     }
@@ -903,53 +973,72 @@ async function criarFigurinha(chat, sock, sender, msg) {
     await reagir(sock, chat, msg.key.id, '⏳');
 
     try {
-        const downloadImage = async (webMsg, getRandomName) => {
-            const target = { message: webMsg.message || webMsg, key: msg.key };
-            const buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: P({ level: 'silent' }) });
-            const filePath = path.join(PASTAS.temp, getRandomName('png'));
+        const baixarMidia = async (webMsg, getRandomName, extensao) => {
+            const target = {
+                message: webMsg.message || webMsg,
+                key: webMsg.key || mediaKey
+            };
+
+            const buffer = await downloadMediaMessage(
+                target,
+                'buffer',
+                {},
+                { logger: P({ level: 'silent' }) }
+            );
+
+            const filePath = path.join(
+                PASTAS.temp,
+                getRandomName(extensao)
+            );
+
             fs.writeFileSync(filePath, buffer);
             return filePath;
         };
 
-        const downloadVideo = async (webMsg, getRandomName) => {
-            const target = { message: webMsg.message || webMsg, key: msg.key };
-            const buffer = await downloadMediaMessage(target, 'buffer', {}, { logger: P({ level: 'silent' }) });
-            const filePath = path.join(PASTAS.temp, getRandomName('mp4'));
-            fs.writeFileSync(filePath, buffer);
-            return filePath;
-        };
+        const downloadImage = (webMsg, getRandomName) =>
+            baixarMidia(webMsg, getRandomName, 'png');
 
-        // 🔥 PEGA O JID DO CANAL (com cache)
-        const canalJid = await pegarJidCanal(sock, CONFIG);
+        const downloadVideo = (webMsg, getRandomName) =>
+            baixarMidia(webMsg, getRandomName, 'mp4');
 
-        // 🔥 MONTA O CONTEXTO DE ENCAMINHAMENTO
-        const contextInfo = montarContextoEncaminhamento(canalJid, CONFIG.botNome);
+        const canalJid = await pegarJidCanal(sock);
+        const contextInfo = montarContextoEncaminhamento(
+            canalJid,
+            CONFIG.botNome
+        );
 
-        // 🔥 ENVIA COM O CONTEXTO
         const sendStickerFromFile = async (stickerPath) => {
             const buffer = fs.readFileSync(stickerPath);
-            await sock.sendMessage(chat, {
-                sticker: buffer,
-                contextInfo: contextInfo  // 🔥 AQUI
-            }, { quoted: msg });
+
+            await sock.sendMessage(
+                chat,
+                {
+                    sticker: buffer,
+                    contextInfo
+                },
+                { quoted: msg }
+            );
         };
 
-        // 🔥 PEGA O NICK DA PESSOA
-        const nickPessoa = msg.pushName || sender.split('@')[0];
+        const nickPessoa =
+            msg.pushName || sender.split('@')[0];
 
         await createSticker({
             isImage,
             isVideo,
             downloadImage,
             downloadVideo,
+
             webMessage: {
                 message: midiaFonte,
-                key: msg.key,
+                key: mediaKey,
                 pushName: msg.pushName
             },
+
             sendStickerFromFile,
             userLid: sender,
-            msg: msg,
+            msg,
+
             metadataCustom: {
                 creator: nickPessoa
             }
@@ -959,11 +1048,17 @@ async function criarFigurinha(chat, sock, sender, msg) {
 
     } catch (err) {
         console.error('❌ Erro ao criar sticker:', err);
-        await enviarResposta(chat, sock, `❌ ${err.message}`, msg);
+
+        await enviarResposta(
+            chat,
+            sock,
+            `❌ ${err.message}`,
+            msg
+        );
+
         await reagir(sock, chat, msg.key.id, '❌');
     }
 }
-
 // ==================== COMANDOS ADMIN ====================
 async function mutar(sock, chat, alvo, msg) {
   if (!db.mutados[chat]) db.mutados[chat] = [];
@@ -1167,9 +1262,22 @@ sock.ev.on("group-participants.update", async (update) => {
     for (const p of participants) {
         const participantId = typeof p === 'string' ? p : (p.id || p);
 
+        // ============================================================
+        // 🔥 ENTRADA (add)
+        // ============================================================
         if (action === 'add') {
             // 🔥 VERIFICA BLACKLIST (passa o author pra saber se foi ADM)
-            await verificarBlacklistNaEntrada(sock, id, p, author);  // 🔥 AQUI, PASSA O AUTHOR
+            await verificarBlacklistNaEntrada(sock, id, p, author);
+
+            // 🕵️ ANTI-FAKE (bane números não brasileiros)
+            try {
+                const eraFake = await antiProtecao.processarAntiFake(
+                    sock, id, participantId, enviarResposta
+                );
+                if (eraFake) continue; // se banido, não manda boas-vindas
+            } catch (e) {
+                console.error('❌ Erro no anti-fake:', e.message);
+            }
 
             // 🔥 DEPOIS MANDA BOAS-VINDAS (se não foi banido)
             await enviarBoasVindas(sock, id, p, db, CONFIG);
@@ -1214,7 +1322,7 @@ sock.ev.on("group-participants.update", async (update) => {
         if (!sock) return;
         const msg = messages[0];
         if (!msg.message || msg.key.fromMe) return;
-
+        
         const chat = msg.key.remoteJid;
         const sender = msg.key.participant || chat;
         const msgId = msg.key.id;
@@ -1305,7 +1413,7 @@ if (msg.message?.templateButtonReplyMessage) {
     const buttonId = msg.message.templateButtonReplyMessage.selectedId;
     
     if (buttonId.startsWith('menu_') || buttonId.startsWith('fechar_')) {
-        await responderBotaoMenu(sock, chat, sender, msg, buttonId);
+        await responderBotaoMenu(sock, chat, sender, msg, buttonId, { enviarResposta: enviarRespostaMenu, verificarAdmin, isDono });
     } else if (buttonId.startsWith('pin_')) {
         await responderBotaoPinterest(sock, chat, sender, msg, buttonId, CONFIG, reagir);
     } else if (buttonId.startsWith('pack_')) {
@@ -1326,7 +1434,7 @@ if (msg.message?.interactiveResponseMessage) {
             const buttonId = params.id;
             
             if (buttonId.startsWith('menu_') || buttonId.startsWith('fechar_')) {
-                await responderBotaoMenu(sock, chat, sender, msg, buttonId);
+                await responderBotaoMenu(sock, chat, sender, msg, buttonId, { enviarResposta: enviarRespostaMenu, verificarAdmin, isDono });
             } else if (buttonId.startsWith('pin_')) {
                 await responderBotaoPinterest(sock, chat, sender, msg, buttonId, CONFIG, reagir);
             } else if (buttonId.startsWith('pack_')) {
@@ -1344,6 +1452,22 @@ if (msg.message?.interactiveResponseMessage) {
         
    // 🔥 ANTILINK SUPREMO
 await processarAntiLinkSupremo(sock, chat, sender, msg, db, salvarDB, enviarResposta, reagir, verificarAdmin, isDono, podeBanir, CONFIG);
+
+// 🛡️ ANTI-FLOOD
+try {
+    const processado = await antiFlood.processarAntiFlood(sock, chat, sender, msg, enviarResposta, verificarAdmin, isDono);
+    if (processado) return;
+} catch (e) {
+    console.error('❌ Erro no anti-flood:', e.message);
+}
+
+// 🧹 ANTI-TRAVA
+try {
+    const processado = await antiProtecao.processarAntiTrava(sock, chat, sender, msg, enviarResposta);
+    if (processado) return;
+} catch (e) {
+    console.error('❌ Erro no anti-trava:', e.message);
+}
 // ===== ANTI-MÍDIA =====
         await processarAntiMidia(sock, chat, sender, msg, db, enviarResposta, verificarAdmin, isDono);
 
@@ -1416,6 +1540,9 @@ if (
         args = parts.slice(1);
       }
       
+      // 🛡️ anti-spam: ignora comandos repetidos muito rápido da mesma pessoa
+      if (ENVIO.emCooldown(sender) && !(await isDono(sender))) { await reagir(sock, chat, msgId, '⏳'); return; }
+
       await reagir(sock, chat, msgId, emojiProcessando);
       
       try {
@@ -1572,6 +1699,18 @@ else if (comando === 'semprefixo' || comando === 'noprefix' || comando === 'sp')
     );
     await reagir(sock, chat, msgId, '🔓');
 }
+
+// ===== ANTI-PROTEÇÃO =====
+else if (comando === 'antifake') {
+    await antiProtecao.cmdAntiFake(chat, sock, sender, msg, args, enviarResposta);
+}
+else if (comando === 'antitrava') {
+    await antiProtecao.cmdAntiTrava(chat, sock, sender, msg, args, enviarResposta);
+}
+// ===== ANTI-FLOOD =====
+else if (comando === 'antiflood') {
+    await antiFlood.cmdAntiFlood(chat, sock, sender, msg, args, enviarResposta);
+}
 // ===== BOT OFF / BOT ON =====
 else if (comando === 'botoff' || comando === 'boton' || comando === 'desligarbot' || comando === 'ligarbot') {
     // 🔥 PEGA A AÇÃO
@@ -1678,6 +1817,18 @@ else if (comando === 'aprovar') {
 // ===== LISTAR SOLICITAÇÕES =====
 else if (comando === 'solicitacoes') {
     await cmdListarSolicitacoes(sock, chat, sender, msg, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+// ===== FIGURINHA COM ÁUDIO =====
+else if (comando === 'fsom') {
+    await cmdFSom(sock, chat, sender, msg, {
+        enviarResposta,
+        reagir,
+        CONFIG,
+        downloadMediaMessage,
+        P,
+        pegarJidCanal,
+        montarContextoEncaminhamento
+    });
 }
 // ===== COLAGEM DE IMAGEM (CV) =====
 else if (comando === 'cv') {
@@ -1793,11 +1944,11 @@ else if (comando === 'perfil' || comando === 'profile') {
     await cmdPerfil(sock, chat, sender, msg, alvo, CONFIG);
 }
 // ===== SHIP =====
-else if (comando === 'ship') {
-    await cmdShip(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir);
+else if (comando === 'ship' || comando === 'shippar') {
+    await cmdShip(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG);
 }
-else if (comando === 'shiptop' || comando === 'rankship') {
-    await cmdShipTop(sock, chat, msg, db, enviarResposta);
+else if (comando === 'shiptop' || comando === 'topships') {
+    await cmdShipTop(sock, chat, msg, db, enviarResposta, CONFIG);
 }
 
 else if (comando === 'sticker' || comando === 's') {
@@ -1900,6 +2051,25 @@ else if (comando === 'rank-fofo' || comando === 'rankfofo') {
 else if (comando === 'rank-doido' || comando === 'rankdoido') {
     await cmdRankDoido(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
 }
+// ===== RANKS NOVOS =====
+else if (comando === 'rank-rico') {
+    await cmdRankRico(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+else if (comando === 'rank-pobre') {
+    await cmdRankPobre(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+else if (comando === 'rank-inteligente') {
+    await cmdRankInteligente(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+else if (comando === 'rank-burro') {
+    await cmdRankBurro(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+else if (comando === 'rank-chato') {
+    await cmdRankChato(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+else if (comando === 'rank-cheiroso') {
+    await cmdRankCheiroso(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
 else if (comando === 'setrankimage' || comando === 'set-rank-image') {
     await cmdSetRankImage(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, downloadMediaMessage, P, verificarAdmin, isDono);
 }
@@ -1948,29 +2118,29 @@ else if (comando === 'cri' || comando === 'created' || comando === 'datacriacao'
     await cmdGroupCreated(chat, sock, msg, enviarResposta, CONFIG);
 }
 // ===== CASAMENTO =====
-else if (comando === 'pedir' || comando === 'propor') {
-    await cmdPedir(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir);
+else if (comando === 'pedir') {
+    await cmdPedir(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG);
 }
 else if (comando === 'aceitar' || comando === 'aceito') {
-    await cmdAceitar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir);
+    await cmdAceitar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG);
 }
-else if (comando === 'recusar' || comando === 'rejeitar') {
-    await cmdRecusar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir);
+else if (comando === 'recusar') {
+    await cmdRecusar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG);
 }
-else if (comando === 'pedidos' || comando === 'propostas') {
-    await cmdPedidos(sock, chat, sender, msg, db, enviarResposta);
+else if (comando === 'pedidos') {
+    await cmdPedidos(sock, chat, sender, msg, db, enviarResposta, CONFIG);
 }
 else if (comando === 'casados' || comando === 'casais') {
-    await cmdCasados(sock, chat, msg, db, enviarResposta);
+    await cmdCasados(sock, chat, msg, db, enviarResposta, CONFIG);
 }
 else if (comando === 'divorciar' || comando === 'divorcio') {
-    await cmdDivorciar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir);
+    await cmdDivorciar(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG);
 }
-else if (comando === 'amor' || comando === 'love') {
-    await cmdAmor(sock, chat, sender, msg, args, db, enviarResposta);
+else if (comando === 'amor') {
+    await cmdAmor(sock, chat, sender, msg, args, db, enviarResposta, CONFIG);
 }
 else if (comando === 'presentear' || comando === 'presente') {
-    await cmdPresentear(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir);
+    await cmdPresentear(sock, chat, sender, msg, args, db, DB_PATH, enviarResposta, reagir, CONFIG);
 }
 
         // ===== RANK =====
@@ -2348,7 +2518,25 @@ else if (comando === 'socar') {
 else if (comando === 'interacoes' || comando === 'listinter') {
     await cmdListarInteracoes(chat, sock, msg, enviarResposta, CONFIG);
 }
-
+// ===== INTERAÇÕES EXTRAS =====
+else if (comando === 'morder') {
+    await cmdMorder(chat, sock, sender, msg, args, enviarResposta, isDono, CONFIG);
+}
+else if (comando === 'lamber') {
+    await cmdLamber(chat, sock, sender, msg, args, enviarResposta, isDono, CONFIG);
+}
+else if (comando === 'chutar') {
+    await cmdChutar(chat, sock, sender, msg, args, enviarResposta, isDono, CONFIG);
+}
+else if (comando === 'empurrar') {
+    await cmdEmpurrar(chat, sock, sender, msg, args, enviarResposta, isDono, CONFIG);
+}
+else if (comando === 'acariciar') {
+    await cmdAcariciar(chat, sock, sender, msg, args, enviarResposta, isDono, CONFIG);
+}
+else if (['dancar', 'dançar'].includes(comando)) {
+    await cmdDancar(chat, sock, sender, msg, args, enviarResposta, isDono, CONFIG);
+}
 // ===== WAIFU =====
 else if (comando === 'waifu') {
     await cmdWaifu(sock, chat, msg, enviarResposta, reagir, CONFIG);
@@ -2598,13 +2786,10 @@ else if (comando === 'resetwsaida' || comando === 'resetsaida') {
           await reagir(sock, chat, msgId, emojiSucesso);
         }
           else {
-    await enviarResposta(chat, sock, `╭━━━〔 ❌ 〕━━⬢
-┃ Comando inválido.
-┃
-┃ 📖 ${CONFIG.prefix}menu
-┃ 💬 wa.me/${CONFIG.donos[0]}
-╰━━━━━━━━━━⬢`, msg);
-    await reagir(sock, chat, msgId, emojiErro);
+    const { texto: avisoErro } = ENVIO.mensagemComandoErrado(comando, msg.pushName);
+    await enviarResposta(chat, sock, avisoErro, msg, [sender]);
+    await reagir(sock, chat, msgId, '❌');
+    return;
 }
         
         await reagir(sock, chat, msgId, emojiSucesso);
@@ -2624,6 +2809,12 @@ else if (comando === 'resetwsaida' || comando === 'resetsaida') {
 
 setOnBotOnline(async (sock) => {
     console.log('🔥 CALLBACK EXECUTOU!');
+    ENVIO.instalarEnvio(sock);   // 📢 encaminhado do canal + anti-ban + cache
+    verificarCanalNaInicializacao(sock).catch(() => {}); // ⚠️ valida o link do canal
+    try {
+        const n = ENVIO.carregarComandos(fs.readFileSync(__filename, 'utf8') + fs.readFileSync(path.join(__dirname, 'services', 'menus.js'), 'utf8'));
+        console.log(`💡 ${n} comandos carregados para sugestões.`);
+    } catch (e) {}
     
     setSockDono(sock); 
     setSockProtecaoAdm(sock);  
