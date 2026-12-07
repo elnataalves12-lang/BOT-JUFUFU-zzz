@@ -19,7 +19,7 @@ const config = {
     //  📢 CANAL — TODAS as mensagens do bot saem "Encaminhada do canal" (EDITE)
     // ============================================================
     canal: {
-        link: "SEU_CANAL_AQUI", // ⭐ lugar do link do canal
+        link: "SEU_CANAL_AQUI", // ⭐ ÚNICO lugar do link do canal
         jid: "",               // Opcional: ex "120363xxxxxxxxx@newsletter" (deixa mais rápido)
         encaminhar: true       // false = desliga o encaminhado
     },
