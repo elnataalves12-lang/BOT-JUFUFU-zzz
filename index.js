@@ -1214,9 +1214,9 @@ async function verRegras(chat, sock, msg) {
 }
 
 // ==================== ARTE DO BOT ====================
-function mostrarArte() {
+function mostrarArte(limpar = true) {
     const chalk = require('chalk');
-    console.clear();
+    if (limpar) console.clear();
     console.log(chalk.hex('#FFF59D')('     ██╗██╗   ██╗███████╗██╗   ██╗███████╗██╗   ██╗'));
     console.log(chalk.hex('#FFE082')('     ██║██║   ██║██╔════╝██║   ██║██╔════╝██║   ██║'));
     console.log(chalk.hex('#FFD54F')('     ██║██║   ██║█████╗  ██║   ██║█████╗  ██║   ██║'));
