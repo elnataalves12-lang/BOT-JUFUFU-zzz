@@ -44,6 +44,7 @@ const { initModule: initAntiFlood } = require('./services/antiFlood.js');
 const { initModule: initAntiProtecao } = require('./services/antiProtecao.js');
 const ENVIO = require('./services/envio.js');
 const { cmdFSom } = require('./services/stickerSound.js');
+const { cmdVideoToGif } = require('./services/videoToGif.js');
 
 // ==================== INÍCIO DO BOT ====================
 global.inicioBot = Date.now();
@@ -1170,6 +1171,59 @@ async function limparDonos(chat, sock, sender, msg) {
         msg
     );
 }
+// ==================== DEFINIR WALLPAPER DO GRUPO ====================
+async function setGroupWallpaper(sock, jid, image, options = {}) {
+    const media = Buffer.isBuffer(image)
+        ? image
+        : typeof image === 'string'
+            ? { url: image }
+            : image;
+
+    // 1. Criptografa a imagem como wallpaper
+    const { mediaKey, encFilePath, fileSha256, fileEncSha256 } =
+        await encryptedStream(media, 'chat-wallpaper-image', { logger: sock.logger });
+
+    let directPath;
+    try {
+        // 2. Faz upload para o servidor do WhatsApp
+        const uploaded = await sock.waUploadToServer(encFilePath, {
+            mediaType: 'chat-wallpaper-image',
+            fileEncSha256B64: fileEncSha256.toString('base64'),
+            timeoutMs: options.mediaUploadTimeoutMs,
+        });
+        directPath = uploaded.directPath;
+    } finally {
+        // Limpa o arquivo temporário
+        await unlink(encFilePath).catch(() => {});
+    }
+
+    if (!directPath) throw new Error('Falha no upload do wallpaper.');
+
+    // 3. Monta e envia a mensagem de protocolo
+    const message = {
+        protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING,
+            chatThemeSetting: {
+                settingTimestampMs: options.settingTimestampMs ?? Date.now(),
+                customImage: {
+                    directPath,
+                    mediaKey,
+                    fileEncSha256,
+                    fileSha256,
+                    dimLevel: options.dimLevel ?? 0,
+                },
+            },
+        },
+    };
+
+    const messageId = options.messageId || generateMessageIDV2(sock.user?.id);
+    await sock.relayMessage(jid, message, {
+        messageId,
+        additionalAttributes: { type: 'media' },
+    });
+
+    return { key: { remoteJid: jid, fromMe: true, id: messageId }, message };
+}
 // ==================== REGRAS ====================
 async function setRegras(chat, sock, sender, args, msg) {
   const pode = await podeComandoAdmin(sock, chat, sender);
@@ -1700,6 +1754,84 @@ else if (comando === 'semprefixo' || comando === 'noprefix' || comando === 'sp')
     await reagir(sock, chat, msgId, '🔓');
 }
 
+// ===== DEFINIR TEMA/WALLPAPER DO GRUPO =====
+else if (comando === 'settema' || comando === 'setwallpaper' || comando === 'settemagrupo') {
+    if (!await podeComandoAdmin(sock, chat, sender)) {
+        await enviarResposta(chat, sock, '🚫 Apenas administradores ou dono!', msg);
+        await reagir(sock, chat, msgId, emojiErro);
+        return;
+    }
+
+    if (!chat.endsWith('@g.us')) {
+        await enviarResposta(chat, sock, '📌 Este comando só funciona em grupos!', msg);
+        return;
+    }
+
+    const ctx = msg.message?.extendedTextMessage?.contextInfo;
+    const quoted = ctx?.quotedMessage;
+    const imageMsg = quoted?.imageMessage || msg.message?.imageMessage;
+
+    if (!imageMsg) {
+        await enviarResposta(chat, sock,
+            `╭━━━━━━━━━━━━━━━━━━━━━⬢
+┃ 🎨 *TEMA DO GRUPO*
+╰━━━━━━━━━━━━━━━━━━━━━⬢
+
+┃ 📌 Responda uma *imagem* com
+┃ ${CONFIG.prefix}settema
+
+┃ 🖼️ A imagem será aplicada como
+┃ papel de parede para *todos*
+┃ do grupo, na qualidade original.
+
+┃ ⚠️ O bot precisa ser admin.
+
+╰━━━━━━━━━━━━━━━━━━━━━⬢
+『 ${CONFIG.botNome} 』`,
+            msg
+        );
+        return;
+    }
+
+    await reagir(sock, chat, msgId, '⏳');
+
+    try {
+        const buffer = await downloadMediaMessage(
+            { message: quoted || msg.message, key: msg.key },
+            'buffer',
+            {},
+            { logger: P({ level: 'silent' }) }
+        );
+
+        if (!buffer || buffer.length < 100) {
+            throw new Error('Não consegui baixar a imagem.');
+        }
+
+        await sock.setChatWallpaper(chat, buffer, { dimLevel: 0 });
+
+        await enviarResposta(chat, sock,
+            `╭━━━━━━━━━━━━━━━━━━━━━⬢
+┃ ✅ *TEMA APLICADO!*
+╰━━━━━━━━━━━━━━━━━━━━━⬢
+
+┃ 🖼️ Papel de parede definido
+┃ para *todos* do grupo.
+
+┃ 🎨 Qualidade: *original*
+┃ 📌 O bot precisa ser admin.
+
+╰━━━━━━━━━━━━━━━━━━━━━⬢
+『 ${CONFIG.botNome} 』`,
+            msg
+        );
+        await reagir(sock, chat, msgId, '🎨');
+
+    } catch (e) {
+        console.error('❌ Erro no tema:', e);
+        await enviarResposta(chat, sock, `❌ ${e.message}`, msg);
+        await reagir(sock, chat, msgId, emojiErro);
+    }
+}
 // ===== ANTI-PROTEÇÃO =====
 else if (comando === 'antifake') {
     await antiProtecao.cmdAntiFake(chat, sock, sender, msg, args, enviarResposta);
@@ -1817,6 +1949,13 @@ else if (comando === 'aprovar') {
 // ===== LISTAR SOLICITAÇÕES =====
 else if (comando === 'solicitacoes') {
     await cmdListarSolicitacoes(sock, chat, sender, msg, enviarResposta, reagir, verificarAdmin, isDono, CONFIG);
+}
+else if (comando === 'togif') {
+    await cmdVideoToGif(
+        chat, sock, sender, msg, args,
+        enviarResposta, reagir, CONFIG,
+        downloadMediaMessage  // ← adicionar isso
+    );
 }
 // ===== FIGURINHA COM ÁUDIO =====
 else if (comando === 'fsom') {

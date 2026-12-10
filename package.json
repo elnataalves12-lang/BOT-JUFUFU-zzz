@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.0.0-rc13",
     "axios": "^1.20.0",
     "chalk": "^4.1.2",
     "fluent-ffmpeg": "^2.1.3",

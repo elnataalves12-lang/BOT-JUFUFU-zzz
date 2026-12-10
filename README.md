@@ -6,7 +6,7 @@
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=12,13,14,15,16&height=180&section=header&text=JUFUFU%20BOT&fontSize=70&fontAlignY=40&fontColor=000000&animation=twinkling&desc=Tiger%20Thiren%20%E2%80%A2%20WhatsApp%20Bot&descAlignY=62&descSize=20&descColor=000000"/>
 
-<img src="IMG-20261129-WA0219.jpg" alt="JUFUFU BOT" width="900">
+<img src="IMG-20261031-WA0496.jpg" alt="JUFUFU BOT" width="900">
 
 <br><br>
 
@@ -38,9 +38,13 @@
 
 ## 🌟 〘 𝕊𝕆𝔹ℝ𝔼 𝕆 𝕁𝕌𝔽𝕌𝔽𝕌 〙
 
-O **Jufufu** é um bot completo para WhatsApp feito em **Node.js**.
+O **Jufufu** é um bot completo para WhatsApp feito em **Node.js**, focado em **grupos**.
 
 Cada pessoa que baixar o projeto roda **sua própria cópia**, conectando **sua própria conta do WhatsApp**. O bot **não é um servidor público** — é um projeto **open source** para você instalar, personalizar e usar como quiser.
+
+> ⚠️ **Funciona apenas em grupos** — não responde no privado (PV).
+> 
+> 📖 **Leitura automática** já vem ativada por padrão e não pode ser desligada sem alterar o código.
 
 <div align="center">
 
@@ -50,7 +54,7 @@ Cada pessoa que baixar o projeto roda **sua própria cópia**, conectando **sua 
 |:---:|:---:|:---:|:---:|
 | Play, YouTube, TTS | Download e envio | Criação e pack | Completo com empregos |
 | **🛡️ Moderação** | **🎭 Interações** | **👑 Menus** | **🎁 E muito mais** |
-| Anti-link, blacklist | Tapa, beijo, abraço | App externo | AFK, perfil, XP |
+| Anti-link, blacklist | Tapa, beijo, abraço | Internos no bot | AFK, perfil, XP |
 | **🎌 Anime** | **📰 Notícias** | **🎬 Carrossel** | **🤖 IA** |
 | Info + botões | RSS automático | Cards interativos | Gerar imagens |
 
@@ -72,10 +76,10 @@ Cada pessoa que baixar o projeto roda **sua própria cópia**, conectando **sua 
 > **Play** • **YouTube** • **Imagem IA** • **Pinterest** • **TTS** • **Efeitos de Áudio**
 
 ### 🎨 ❰ 𝔽𝕀𝔾𝕌ℝ𝕀ℕℍ𝔸𝕊 ❱
-> **Criar** • **Converter** • **Pack** • **Sticker → GIF** • **Sticker → Imagem** • **EmojiMix**
+> **Criar** • **Converter** • **Pack** • **Sticker → GIF** • **Vídeo → GIF** • **Sticker → Imagem** • **EmojiMix** • **Figurinha com som**
 
 ### 🛡️ ❰ 𝕄𝕆𝔻𝔼ℝ𝔸ÇÃ𝕆 ❱
-> **Anti-Link** • **Anti-Mídia** • **Anti-Palavrão** • **Blacklist** • **Proteção ADM** • **Anti-Bot** • **Visuúnica** • **Bot Off**
+> **Anti-Link** • **Anti-Mídia** • **Anti-Palavrão** • **Blacklist** • **Proteção ADM** • **Anti-Bot** • **Visuúnica** • **Bot Off** • **Anti-Fake** • **Anti-Trava**
 
 ### 🎭 ❰ 𝕀ℕ𝕋𝔼ℝ𝔸ÇÃ𝕆 ❱
 > **Tapa** • **Beijo** • **Abraço** • **Soco** • **Matar** • **Casamento** • **Ship**
@@ -93,7 +97,30 @@ Cada pessoa que baixar o projeto roda **sua própria cópia**, conectando **sua 
 > **Menu Principal** • **Menu ADM** • **Menu Dono** • **Bem-vindos** • **Agendamentos**
 
 ### 💤 ❰ 𝕌𝕋𝕀𝕃𝕀𝔻𝔸𝔻𝔼𝕊 ❱
-> **AFK** • **Perfil** • **BotInfo** • **Revelar view-once** • **PDF** • **Enquete** • **Listar Grupos**
+> **AFK** • **Perfil** • **BotInfo** • **Revelar view-once** • **PDF** • **Enquete** • **Listar Grupos** • **Fixar mensagens** • **Tema do grupo**
+
+</div>
+
+<div align="center">
+<img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
+</div>
+
+## 🚀 〘 ℕ𝕆𝕍𝕀𝔻𝔸𝔻𝔼𝕊 𝔻𝔸 𝕍𝔼ℝ𝕊Ã𝕆 𝕋𝕌ℝ𝔹𝕆 〙
+
+<div align="center">
+
+| 🔥 Recurso | 📝 Descrição |
+|:---:|:---|
+| 📢 **Encaminhamento do canal** | Toda mensagem do bot sai como "Encaminhada do canal" |
+| 💡 **Sugestão de comandos** | Comando errado? O bot sugere os mais parecidos (`°stiker` → `°sticker`) |
+| ⚡ **Banco em lote** | Dados salvos a cada 3s em vez de cada mensagem (mais rápido) |
+| 🛡️ **Anti-ban** | Fila de envio, "digitando...", limite por minuto e anti-spam |
+| 📋 **Menus novos** | `services/menus.js` 100% funcional dentro do bot |
+| 🎨 **Tema do grupo** | Mude o papel de parede do grupo para todos (`°settema`) |
+| 📌 **Fixar mensagens** | Fixe qualquer mensagem por 24h, 7d ou 30d (`°fixar`) |
+| 🎬 **Vídeo → GIF** | Converta vídeos de até 35s em GIF animado (`°togif`) |
+| 🕵️ **Anti-Fake** | Bane números que não são do Brasil (`°antifake`) |
+| 🧹 **Anti-Trava** | Apaga mensagens invisíveis/bug do WhatsApp (`°antitrava`) |
 
 </div>
 
@@ -119,7 +146,7 @@ Baixe o **Termux** pelo **F-Droid** (recomendado):
 
 </div>
 
-> ⚠️ **Não use** a versão antiga da Play Store — ela está desatualizada.
+> ⚠️ **Não use** a versão antiga da Play Store — ela está desatualizada e pode causar erros.
 
 <div align="center">
   <img src="IMG-20261012-WA0010.jpg" alt="Termux" width="900">
@@ -173,19 +200,30 @@ git clone https://github.com/elnataalves12-lang/BOT-JUFUFU-zzz.git
 cd BOT-JUFUFU-zzz
 ```
 
-🔧 Passo 7 — Instale as dependências
+⚠️ Passo 7 — Crie o arquivo .npmrc (OBRIGATÓRIO)
+
+O bot usa o fork xpro-bail do Baileys, que depende de pacotes hospedados no GitHub (libsignal). O npm moderno bloqueia isso por padrão, então é obrigatório criar o arquivo .npmrc com o conteúdo abaixo:
+
+```bash
+echo "allow-git=all" > .npmrc
+echo "legacy-peer-deps=true" >> .npmrc
+```
+
+⚠️ Importante: o nome do arquivo começa com ponto (.npmrc). Alguns gerenciadores de arquivos no celular não deixam criar arquivos com ponto no início — por isso use o Termux para criar.
+
+🔧 Passo 8 — Instale as dependências
 
 ```bash
 npm install
 ```
 
-🌐 Passo 8 — Instale os pacotes de requisições e PDF
+🌐 Passo 9 — Instale os pacotes auxiliares
 
 ```bash
 npm install node-fetch@2 pdfkit
 ```
 
-💡 Essencial para que o bot consiga fazer requisições nas APIs (YouTube, Pinterest, Anime, etc) e gerar arquivos PDF.
+💡 Essencial para o bot fazer requisições nas APIs (YouTube, Pinterest, Anime, etc.) e gerar arquivos PDF.
 
 <div align="center">
 <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
@@ -193,13 +231,13 @@ npm install node-fetch@2 pdfkit
 
 ⚙️ 〘 ℂ𝕆ℕ𝔽𝕀𝔾𝕌ℝ𝔸ÇÃ𝕆 〙
 
-📝 Passo 9 — Abra o arquivo de configuração
+📝 Passo 10 — Abra o arquivo de configuração
 
 ```bash
 nano config.js
 ```
 
-✏️ Passo 10 — Edite os campos principais
+✏️ Passo 11 — Edite os campos principais
 
 <div align="center">
 
@@ -209,8 +247,8 @@ botNome Nome do bot
 versao Versão exibida no °bot
 canalLink Link do seu canal do WhatsApp
 donos Lista dos números autorizados como dono
-menuApp.token Token do app de menus (se for usar)
 jufufuAPI.apiKey Chave da API (YouTube, Anime, TTS, etc)
+antiBan Configurações de anti-ban (opcional)
 
 </div>
 
@@ -224,13 +262,13 @@ Salve com Ctrl+O → Enter → Ctrl+X.
 
 ▶️ 〘 𝕀ℕ𝕀ℂ𝕀𝔸ℕ𝔻𝕆 𝕆 𝔹𝕆𝕋 〙
 
-🚀 Passo 11 — Rode o bot
+🚀 Passo 12 — Rode o bot
 
 ```bash
 npm start
 ```
 
-📲 Passo 12 — Conecte seu WhatsApp
+📲 Passo 13 — Conecte seu WhatsApp
 
 O terminal vai pedir:
 
@@ -275,7 +313,7 @@ Vai aparecer um código de pareamento, tipo:
   <img src="IMG-20261012-WA0012.jpg" alt="Código" width="900">
 </div>
 
-✅ Passo 13 — Verifique se está funcionando
+✅ Passo 14 — Verifique se está funcionando
 
 Quando o bot conectar, vai aparecer no Termux:
 
@@ -296,6 +334,39 @@ Agora manda °menu em qualquer grupo onde o bot está, e ele deve responder.
 <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
 </div>
 
+🎮 〘 ℂ𝕆𝕄𝔸ℕ𝔻𝕆𝕊 ℙℝ𝕀ℕℂ𝕀ℙ𝔸𝕀𝕊 〙
+
+<div align="center">
+
+Comando O que faz
+°menu Menu principal
+°menuadm Menu de administração
+°menudono Menu do dono
+°sticker Cria figurinha (foto/vídeo)
+°fsom Figurinha com som
+°togif Converte vídeo em GIF (até 35s)
+°sticker2gif Converte figurinha em GIF
+°settema Muda o papel de parede do grupo (ADM)
+°fixar / °desfixar Fixa/desafixa mensagens (ADM)
+°setfoto Muda a foto do grupo (ADM)
+°ban Bane um membro (ADM)
+°antifake Bane números não-brasileiros (ADM)
+°antitrava Apaga mensagens invisíveis (ADM)
+°play Baixa música do YouTube
+°yt Baixa vídeo do YouTube
+°perfil Mostra seu perfil
+°afk Marca você como ausente
+°casamento Sistema de casamento
+°rpg Ativa/desativa o RPG no grupo
+°trabalhar Trabalha no RPG
+°minerar Minera no RPG
+
+</div>
+
+<div align="center">
+<img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
+</div>
+
 📂 〘 𝔼𝕊𝕋ℝ𝕌𝕋𝕌ℝ𝔸 𝔻𝕆 ℙℝ𝕆𝕁𝔼𝕋𝕆 〙
 
 ```
@@ -304,6 +375,7 @@ BOT-JUFUFU-zzz/
 ├── 🤖 bot.js                → gerenciador de conexão com WhatsApp
 ├── ⚙️ config.js             → configurações do bot
 ├── 📦 package.json          → dependências do projeto
+├── 🔧 .npmrc                → permite instalação do xpro-bail
 ├── 💾 database.json         → banco de dados (criado automaticamente)
 ├── 📁 services/             → módulos dos comandos
 │   ├── 🎵 play.js
@@ -311,13 +383,15 @@ BOT-JUFUFU-zzz/
 │   ├── 🎨 imageAI.js
 │   ├── 🖼️ sticker.js
 │   ├── 🎞️ stickerToGif.js
+│   ├── 🎬 videoToGif.js     → vídeo → GIF
+│   ├── 🎨 stickerSound.js   → figurinha com som
 │   ├── 👋 welcome.js
 │   ├── 📋 menus.js
 │   ├── 🎮 rpgSystem.js
 │   ├── 🛡️ blacklist.js
 │   ├── 🛡️ protecaoAdm.js
-│   ├── 🛡️ antiBot.js
 │   ├── 🛡️ antiMidiaNormal.js
+│   ├── 🛡️ antiProtecao.js   → antifake + antitrava
 │   ├── 👁️ revelar.js
 │   ├── 💬 mensagens.js
 │   ├── 🎭 emojimix.js
@@ -327,6 +401,9 @@ BOT-JUFUFU-zzz/
 │   ├── 🎌 morie.js          → anime + notícias
 │   ├── 📊 listarGrupos.js   → lista de grupos (dono)
 │   ├── 🔴 botOff.js         → desativar/reativar bot
+│   ├── 👑 dono.js           → sistema de donos
+│   ├── 📌 pinMessage.js     → fixar/desafixar
+│   ├── 🎨 groupStatus.js    → status de grupo
 │   └── ... (diversos outros)
 └── 🔐 session/              → sessão do WhatsApp (criada ao parear)
 ```
@@ -373,9 +450,9 @@ A sessão fica salva na pasta session/, então não precisa parear de novo — d
   <img src="https://img.icons8.com/color/96/000000/github--v1.png" alt="GitHub" width="80"/>
 </a>
 
+</div>
 
-
-
+<div align="center">
 
 🟢 Node.js 🟡 JavaScript 🟠 Git 🟢 WhatsApp 🔵 FFmpeg ⚫ GitHub
 Runtime Linguagem Versionamento Conexão Mídia Código
@@ -392,14 +469,36 @@ Runtime Linguagem Versionamento Conexão Mídia Código
 
 ⚠️ ❰ ℕ𝕌ℕℂ𝔸 ℙ𝕌𝔹𝕃𝕀ℚ𝕌𝔼 𝕆𝕌 ℂ𝕆𝕄ℙ𝔸ℝ𝕋𝕀𝕃ℍ𝔼 ❱
 
-❌ ❌ ❌
-Tokens de API Chaves (apiKey) Senhas
-Sessões do WhatsApp Códigos de conexão Credenciais pessoais
-Pasta session/ Arquivo database.json Arquivo config.js
+❌ Nunca compartilhe ❌ Nunca publique
+Tokens de API Chaves (apiKey)
+Senhas Sessões do WhatsApp
+Códigos de conexão Credenciais pessoais
+Pasta session/ Arquivo database.json
+Arquivo config.js Arquivo .npmrc (se tiver tokens)
 
 </div>
 
 Cada pessoa deve rodar sua própria cópia e conectar sua própria conta do WhatsApp.
+
+<div align="center">
+<img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
+</div>
+
+🆘 〘 𝕊𝕆𝕃𝕌ÇÃ𝕆 𝔻𝔼 ℙℝ𝕆𝔹𝕃𝔼𝕄𝔸𝕊 〙
+
+<div align="center">
+
+❌ Problema ✅ Solução
+npm install falha com EALLOWGIT Crie o .npmrc com allow-git=all
+Cannot find module '@whiskeysockets/baileys' Rode rm -rf node_modules package-lock.json e npm install de novo
+Bot não conecta (erro 405) Apague a pasta session/ e tente novamente
+FFmpeg não encontrado Rode pkg install ffmpeg -y
+Figurinha não cria Rode pkg install libwebp -y
+Bot não responde comandos Verifique se o bot é ADM do grupo
+°settema falha O bot precisa ser ADM do grupo
+Vídeo não converte pra GIF Verifique se o vídeo tem até 35s
+
+</div>
 
 <div align="center">
 <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
@@ -425,11 +524,25 @@ Atualizações, avisos e suporte acontecem no canal oficial do Jufufu:
 
 <div align="center">
 
-🔗 Link
-📦 Repositório oficial BOT-JUFUFU-zzz
-📢 Canal oficial WhatsApp
-🎛️ App de menus Quick Menu Bot
+🔗 Link 📝 Descrição
+📦 Repositório oficial Código-fonte do bot
+📢 Canal oficial Atualizações e suporte
 🌐 Portal das APIs JU API Web
+
+</div>
+
+<div align="center">
+<img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="900">
+</div>
+
+📜 〘 𝕃𝕀ℂ𝔼ℕÇ𝔸 〙
+
+<div align="center">
+
+Este projeto é open source e está disponível para uso pessoal e educacional.
+
+✅ Permitido: usar, modificar, compartilhar, estudar
+❌ Proibido: vender como se fosse seu, remover os créditos
 
 </div>
 
@@ -462,10 +575,4 @@ Feito para a comunidade. ❤️
 <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=12,13,14,15,16&height=140&section=footer&text=Obrigado%20por%20visitar!&fontSize=35&fontColor=000000&animation=twinkling"/>
 
 </div>
----
-## 🆕 Novidades (versão turbo)
-- 📢 **Toda mensagem do bot sai "Encaminhada do canal"** — configure em `config.js` → `canal`.
-- 💡 **Comando errado?** O bot sugere os comandos mais parecidos (ex: `°stiker` → `°sticker`).
-- ⚡ **Mais rápido:** banco de dados salvo em lote e dados dos grupos em cache.
-- 🛡️ **Anti-ban:** fila de envio, "digitando...", limite de mensagens por minuto e anti-spam de comandos (`config.js` → `antiBan`).
-- 📋 **Menus novos** (services/menus.js) funcionando 100% dentro do bot.
+```

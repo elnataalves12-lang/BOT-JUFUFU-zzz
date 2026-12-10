@@ -9,24 +9,25 @@
 //   • Mensagens repetidas (texto/mídia/sticker/áudio/doc)
 //   • Flood por velocidade (mensagens diferentes em janela curta)
 //   • Mensagens invisíveis (zero-width, control chars, RTL override)
-//   • Mensagens vazias (bug/exploit do WhatsApp)
 //   • Mensagens de pagamento/erro do WhatsApp
 //   • Spam de emojis
 //   • Spam de menções
 //   • Stickers repetidos
+//
+// REMOVIDO: detecção de "mensagem vazia" (bug do WhatsApp)
 // ============================================================
 
 const crypto = require('crypto');
 
 // ==================== CONFIG FIXA (sempre ativa) ====================
 const CONFIG_FLOOD = {
-    limiteMsgs: 8,               // máx. mensagens na janela
-    janelaSegundos: 10,          // janela de tempo
-    repeticaoMax: 5,             // máx. repetições da MESMA mensagem
+    limiteMsgs: 15,              // máx. mensagens na janela (antes: 8)
+    janelaSegundos: 15,          // janela de tempo (antes: 10)
+    repeticaoMax: 6,             // máx. repetições da MESMA mensagem (antes: 5)
     punirCom: 'kick',            // 'kick' | 'mute' | 'aviso'
-    emojiSpamLimite: 15,
-    mencaoSpamLimite: 10,
-    avisosAntesDePunir: 1,
+    emojiSpamLimite: 20,         // antes: 15
+    mencaoSpamLimite: 12,        // antes: 10
+    avisosAntesDePunir: 2,       // antes: 1
     tempoMute: 600000            // 10 min
 };
 
@@ -90,31 +91,6 @@ function contarInvisiveis(texto) {
     if (!texto) return 0;
     const matches = texto.match(REGEX_INVISIVEL) || [];
     return matches.length;
-}
-
-// ==================== DETECÇÃO DE VAZIO ====================
-function mensagemVazia(msg) {
-    const m = msg.message || {};
-    if (!m || Object.keys(m).length === 0) return true;
-
-    if (m.conversation && m.conversation.trim()) return false;
-    if (m.extendedTextMessage?.text && m.extendedTextMessage.text.trim()) return false;
-    if (m.imageMessage) return false;
-    if (m.videoMessage) return false;
-    if (m.audioMessage) return false;
-    if (m.stickerMessage) return false;
-    if (m.documentMessage) return false;
-    if (m.locationMessage) return false;
-    if (m.contactMessage) return false;
-    if (m.contactsArrayMessage) return false;
-    if (m.pollCreationMessage) return false;
-    if (m.buttonsMessage) return false;
-    if (m.templateMessage) return false;
-    if (m.listMessage) return false;
-    if (m.reactionMessage) return false;
-    if (m.protocolMessage) return false;
-
-    return true;
 }
 
 // ==================== DETECÇÃO DE PAGAMENTO / ERRO WHATSAPP ====================
@@ -245,102 +221,93 @@ function initModule(db, salvarDB, verificarAdmin, isDono, CONFIG) {
         return Array.isArray(lista) && lista.includes(sender);
     }
 
-   // ============================================================
-// APLICAR PUNIÇÃO (fecha grupo → bane → reabre)
-// ============================================================
-async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
-    const tipo = CONFIG_FLOOD.punirCom;
-    let grupoFechado = false;
+    // ============================================================
+    // APLICAR PUNIÇÃO (fecha grupo → bane → reabre)
+    // ============================================================
+    async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
+        const tipo = CONFIG_FLOOD.punirCom;
+        let grupoFechado = false;
 
-    try {
-        // ----------------------------------------------------
-        // 1) FECHA O GRUPO (pra ninguém floodar durante a ação)
-        // ----------------------------------------------------
         try {
-            await sock.groupSettingUpdate(chat, 'announcement');
-            grupoFechado = true;
-        } catch (e) {
-            console.error('❌ [antiFlood] erro ao fechar grupo:', e.message);
-        }
-
-        // Pequeno delay pra garantir que o grupo fechou
-        await new Promise(r => setTimeout(r, 800));
-
-        // ----------------------------------------------------
-        // 2) APLICA A PUNIÇÃO
-        // ----------------------------------------------------
-        if (tipo === 'kick') {
+            // 1) FECHA O GRUPO
             try {
-                await sock.groupParticipantsUpdate(chat, [sender], 'remove');
+                await sock.groupSettingUpdate(chat, 'announcement');
+                grupoFechado = true;
             } catch (e) {
-                console.error('❌ [antiFlood] erro ao remover:', e.message);
+                console.error('❌ [antiFlood] erro ao fechar grupo:', e.message);
             }
 
-            if (enviarResposta && msg) {
-                await enviarResposta(chat, sock,
-                    `🚫 *ANTI-FLOOD*\n\n👤 @${sender.split('@')[0]}\n📌 Motivo: ${motivo}\n⚡ Ação: Removido do grupo`,
-                    msg, [sender]
-                );
-            }
-        } else if (tipo === 'mute') {
-            if (!db.antiFloodMuted[chat]) db.antiFloodMuted[chat] = [];
-            if (!db.antiFloodMuted[chat].includes(sender)) {
-                db.antiFloodMuted[chat].push(sender);
-            }
-            salvarDB();
+            await new Promise(r => setTimeout(r, 800));
 
-            setTimeout(async () => {
+            // 2) APLICA A PUNIÇÃO
+            if (tipo === 'kick') {
                 try {
-                    const lista = db.antiFloodMuted[chat] || [];
-                    db.antiFloodMuted[chat] = lista.filter(x => x !== sender);
-                    salvarDB();
-                } catch {}
-            }, CONFIG_FLOOD.tempoMute);
+                    await sock.groupParticipantsUpdate(chat, [sender], 'remove');
+                } catch (e) {
+                    console.error('❌ [antiFlood] erro ao remover:', e.message);
+                }
 
-            if (enviarResposta && msg) {
-                await enviarResposta(chat, sock,
-                    `🔇 *ANTI-FLOOD*\n\n👤 @${sender.split('@')[0]}\n📌 Motivo: ${motivo}\n⚡ Ação: Silenciado por ${Math.floor(CONFIG_FLOOD.tempoMute / 60000)} min`,
-                    msg, [sender]
-                );
+                if (enviarResposta && msg) {
+                    await enviarResposta(chat, sock,
+                        `🚫 *ANTI-FLOOD*\n\n👤 @${sender.split('@')[0]}\n📌 Motivo: ${motivo}\n⚡ Ação: Removido do grupo`,
+                        msg, [sender]
+                    );
+                }
+            } else if (tipo === 'mute') {
+                if (!db.antiFloodMuted[chat]) db.antiFloodMuted[chat] = [];
+                if (!db.antiFloodMuted[chat].includes(sender)) {
+                    db.antiFloodMuted[chat].push(sender);
+                }
+                salvarDB();
+
+                setTimeout(async () => {
+                    try {
+                        const lista = db.antiFloodMuted[chat] || [];
+                        db.antiFloodMuted[chat] = lista.filter(x => x !== sender);
+                        salvarDB();
+                    } catch {}
+                }, CONFIG_FLOOD.tempoMute);
+
+                if (enviarResposta && msg) {
+                    await enviarResposta(chat, sock,
+                        `🔇 *ANTI-FLOOD*\n\n👤 @${sender.split('@')[0]}\n📌 Motivo: ${motivo}\n⚡ Ação: Silenciado por ${Math.floor(CONFIG_FLOOD.tempoMute / 60000)} min`,
+                        msg, [sender]
+                    );
+                }
+            } else {
+                if (enviarResposta && msg) {
+                    await enviarResposta(chat, sock,
+                        `⚠️ *ANTI-FLOOD*\n\n👤 @${sender.split('@')[0]}\n📌 Motivo: ${motivo}\n⚡ Ação: Aviso registrado`,
+                        msg, [sender]
+                    );
+                }
             }
-        } else {
-            if (enviarResposta && msg) {
-                await enviarResposta(chat, sock,
-                    `⚠️ *ANTI-FLOOD*\n\n👤 @${sender.split('@')[0]}\n📌 Motivo: ${motivo}\n⚡ Ação: Aviso registrado`,
-                    msg, [sender]
-                );
+
+        } catch (e) {
+            console.error('❌ [antiFlood] erro ao punir:', e.message);
+        } finally {
+            // 3) REABRE O GRUPO
+            if (grupoFechado) {
+                await new Promise(r => setTimeout(r, 1200));
+
+                try {
+                    await sock.groupSettingUpdate(chat, 'not_announcement');
+                } catch (e) {
+                    console.error('❌ [antiFlood] erro ao reabrir grupo:', e.message);
+                }
             }
+
+            // 4) RESETA O ESTADO
+            const s = getState(chat, sender);
+            s.msgs = [];
+            s.hashes = {};
+            s.avisos = 0;
+            s.stickerCount = {};
+            s.ultimaPunicao = Date.now();
+            salvarDB();
         }
-
-    } catch (e) {
-        console.error('❌ [antiFlood] erro ao punir:', e.message);
-    } finally {
-        // ----------------------------------------------------
-        // 3) REABRE O GRUPO (sempre, mesmo se der erro)
-        // ----------------------------------------------------
-        if (grupoFechado) {
-            // Delay pra dar tempo da mensagem de punição ser enviada
-            await new Promise(r => setTimeout(r, 1200));
-
-            try {
-                await sock.groupSettingUpdate(chat, 'not_announcement');
-            } catch (e) {
-                console.error('❌ [antiFlood] erro ao reabrir grupo:', e.message);
-            }
-        }
-
-        // ----------------------------------------------------
-        // 4) RESETA O ESTADO DO USUÁRIO
-        // ----------------------------------------------------
-        const s = getState(chat, sender);
-        s.msgs = [];
-        s.hashes = {};
-        s.avisos = 0;
-        s.stickerCount = {};
-        s.ultimaPunicao = Date.now();
-        salvarDB();
     }
-}
+
     // ============================================================
     // AVALIAR (avisar ou punir)
     // ============================================================
@@ -373,12 +340,10 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             const cfg = db.antiFlood[chat];
             if (!cfg || !cfg.ativo) return false;
 
-            // ADM / DONO não são punidos
             const isAdmin = await verificarAdminRef(sock, chat, sender);
             const isDonoBot = await isDonoRef(sender);
             if (isAdmin || isDonoBot) return false;
 
-            // Mutado → apaga tudo
             if (estaMutado(chat, sender)) {
                 try { await sock.sendMessage(chat, { delete: msg.key }); } catch {}
                 return true;
@@ -390,15 +355,8 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             const texto = extrairTexto(msg);
 
             // ----------------------------------------------------
-            // 1) MENSAGEM VAZIA
-            // ----------------------------------------------------
-            if (mensagemVazia(msg)) {
-                try { await sock.sendMessage(chat, { delete: msg.key }); } catch {}
-                return await avaliar(chat, sender, 'Mensagem vazia (bug do WhatsApp)', enviarResposta, sock, msg);
-            }
-
-            // ----------------------------------------------------
-            // 2) MENSAGEM SUSPEITA (pagamento/erro WhatsApp)
+            // 1) MENSAGEM SUSPEITA (pagamento/erro WhatsApp)
+            //    (a detecção de "mensagem vazia" foi REMOVIDA)
             // ----------------------------------------------------
             const suspeita = mensagemSuspeitaWhatsApp(msg);
             if (suspeita) {
@@ -407,7 +365,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 3) TEXTO INVISÍVEL
+            // 2) TEXTO INVISÍVEL
             // ----------------------------------------------------
             if (texto) {
                 const qtdInv = contarInvisiveis(texto);
@@ -422,7 +380,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 4) SPAM DE EMOJIS
+            // 3) SPAM DE EMOJIS
             // ----------------------------------------------------
             if (texto) {
                 const qtd = contarEmojis(texto);
@@ -433,7 +391,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 5) SPAM DE MENÇÕES
+            // 4) SPAM DE MENÇÕES
             // ----------------------------------------------------
             const qtdMenc = contarMencoes(msg);
             if (qtdMenc >= CONFIG_FLOOD.mencaoSpamLimite) {
@@ -442,7 +400,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 6) REGISTRA MENSAGEM NORMAL
+            // 5) REGISTRA MENSAGEM NORMAL
             // ----------------------------------------------------
             const hash = gerarHashMensagem(msg);
             state.msgs.push({ ts: agora, hash, tipo: detectarTipo(msg) });
@@ -454,7 +412,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 7) REPETIÇÃO DA MESMA MENSAGEM
+            // 6) REPETIÇÃO DA MESMA MENSAGEM
             // ----------------------------------------------------
             const repeticoes = state.hashes[hash] || 0;
             if (repeticoes >= CONFIG_FLOOD.repeticaoMax) {
@@ -466,7 +424,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 8) FLOOD POR VELOCIDADE
+            // 7) FLOOD POR VELOCIDADE
             // ----------------------------------------------------
             if (state.msgs.length >= CONFIG_FLOOD.limiteMsgs) {
                 return await avaliar(chat, sender,
@@ -476,7 +434,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             }
 
             // ----------------------------------------------------
-            // 9) STICKER REPETIDO
+            // 8) STICKER REPETIDO
             // ----------------------------------------------------
             if (msg.message?.stickerMessage) {
                 const s = msg.message.stickerMessage;
@@ -531,7 +489,6 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
 ┃ ▸ Flood por velocidade
 ┃ ▸ Mensagens repetidas
 ┃ ▸ Mensagens invisíveis
-┃ ▸ Mensagens vazias
 ┃ ▸ Pagamento/erro WhatsApp
 ┃ ▸ Spam de emojis
 ┃ ▸ Spam de menções
@@ -539,6 +496,7 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
 
 ┃ ⚡ *Punição:* Remoção do grupo
 ┃ ⏱️ *Janela:* ${CONFIG_FLOOD.janelaSegundos}s / ${CONFIG_FLOOD.limiteMsgs} msgs
+┃ 📊 *Avisos antes de punir:* ${CONFIG_FLOOD.avisosAntesDePunir}
 
 ┃ 📌 Para desativar:
 ┃ ${CONFIG.prefix}antiflood off
@@ -573,7 +531,6 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
             return;
         }
 
-        // sem argumento → mostra como usar
         const ativo = db.antiFlood[chat]?.ativo === true;
         await enviarResposta(chat, sock,
             `╭━━━━━━━━━━━━━━━━━━━━━⬢
@@ -590,7 +547,6 @@ async function aplicarPunicao(sock, chat, sender, motivo, enviarResposta, msg) {
 ┃ ▸ Flood por velocidade
 ┃ ▸ Mensagens repetidas
 ┃ ▸ Mensagens invisíveis
-┃ ▸ Mensagens vazias
 ┃ ▸ Pagamento/erro WhatsApp
 ┃ ▸ Spam de emojis
 ┃ ▸ Spam de menções

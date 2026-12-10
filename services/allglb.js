@@ -1,22 +1,16 @@
-// ==================== ALLGLB - COM BOTÕES ====================
+// ==================== ALLGLB - COM CARROSSEL E ENCAMINHAMENTO ====================
 // services/allglb.js
 //
-// Envia uma mensagem (texto ou mídia) para TODOS os grupos do bot.
-//
-// - 5 segundos de intervalo entre grupos (evita ban)
-// - 2 botões em cada mensagem: 👑 Falar com Dono + 📢 Canal Oficial
-// - Retry automático em caso de falha
-// - Fallback sem botão se o grupo recusar
-//
+// - Foto/Vídeo → carrossel de 1 card (texto + botões)
+// - Texto puro → encaminhado do canal (sem botões)
+// - Áudio → encaminhado do canal (sem botões)
+// - Figurinha → encaminhada do canal (sem botões)
 // ============================================================
 
-const { downloadMediaMessage, generateWAMessageFromContent } = require('@whiskeysockets/baileys');
+const { downloadMediaMessage, generateWAMessageFromContent, generateWAMessageContent, proto } = require('@whiskeysockets/baileys');
 const P = require('pino');
 
-// ⏱️ Intervalo entre grupos (agora 5s)
 const DELAY_ENTRE_GRUPOS = 5000;
-
-// 🔁 Tentativas por grupo (retry)
 const MAX_TENTATIVAS = 2;
 
 // ==================== PEGA PRIMEIRO DONO ====================
@@ -24,17 +18,89 @@ function pegarPrimeiroDono(CONFIG) {
     try {
         const donos = CONFIG.donos || CONFIG.numeroDono || [];
         const lista = Array.isArray(donos) ? donos : [donos];
-        const primeiro = lista[0] || '';
-        return String(primeiro).replace(/\D/g, '');
+        return String(lista[0] || '').replace(/\D/g, '');
     } catch {
         return '';
     }
 }
 
-// ==================== ENVIA COM BOTÕES (INTERATIVO) ====================
-// Usa a mesma técnica da função enviarResposta do index.js
-// pra mostrar botões nativos do WhatsApp.
-async function enviarComBotoes(sock, groupId, conteudo, texto, botoes, imagem = false) {
+// ==================== CONTEXTO DE CANAL (ENCAMINHAMENTO) ====================
+function montarContextoCanal(CONFIG) {
+    const canalLink = CONFIG.canalLink || CONFIG.linkCanal || null;
+    if (!canalLink) return undefined;
+
+    const match = String(canalLink).match(/channel\/([A-Za-z0-9]+)/);
+    if (!match) return undefined;
+
+    return {
+        forwardingScore: 999,
+        isForwarded: true,
+        forwardedNewsletterMessageInfo: {
+            newsletterJid: `${match[1]}@newsletter`,
+            newsletterName: CONFIG.botNome || 'JUFUFU BOT',
+            serverMessageId: -1
+        }
+    };
+}
+
+// ==================== ENVIA TEXTO ENCAMINHADO (SEM BOTÃO) ====================
+async function enviarTextoEncaminhado(sock, groupId, texto, ctxCanal) {
+    await sock.sendMessage(groupId, {
+        text: texto,
+        ...(ctxCanal ? { contextInfo: ctxCanal } : {})
+    });
+}
+
+// ==================== ENVIA ÁUDIO ENCAMINHADO ====================
+async function enviarAudioEncaminhado(sock, groupId, buffer, mimetype, ctxCanal) {
+    await sock.sendMessage(groupId, {
+        audio: buffer,
+        mimetype: mimetype || 'audio/ogg; codecs=opus',
+        ptt: false,
+        ...(ctxCanal ? { contextInfo: ctxCanal } : {})
+    });
+}
+
+// ==================== ENVIA FIGURINHA ENCAMINHADA ====================
+async function enviarStickerEncaminhado(sock, groupId, buffer, ctxCanal) {
+    await sock.sendMessage(groupId, {
+        sticker: buffer,
+        ...(ctxCanal ? { contextInfo: ctxCanal } : {})
+    });
+}
+
+// ==================== ENVIA CARROSSEL DE 1 CARD (FOTO/VÍDEO) ====================
+async function enviarCarrosselMidia(sock, groupId, buffer, mimetype, tipo, texto, botoes) {
+    // 1) Prepara a mídia (upload pro WhatsApp)
+    const mediaInput = tipo === 'imagem' ? { image: buffer } : { video: buffer };
+    const mediaContent = await generateWAMessageContent(mediaInput, {
+        upload: sock.waUploadToServer
+    });
+
+    // 2) Monta o card
+    const card = {
+        body: proto.Message.InteractiveMessage.Body.create({ text: texto || '' }),
+        footer: proto.Message.InteractiveMessage.Footer.create({ text: '💛 JUFUFU BOT' }),
+        header: proto.Message.InteractiveMessage.Header.create({
+            hasMediaAttachment: true,
+            ...mediaContent
+        }),
+        nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
+            buttons: botoes || []
+        })
+    };
+
+    // 3) Monta a mensagem interativa com carrossel
+    const interactiveMessage = proto.Message.InteractiveMessage.create({
+        body: proto.Message.InteractiveMessage.Body.create({ text: '' }),
+        footer: proto.Message.InteractiveMessage.Footer.create({ text: '' }),
+        carouselMessage: proto.Message.InteractiveMessage.CarouselMessage.create({
+            cards: [card],
+            messageVersion: 1
+        })
+    });
+
+    // 4) Envia
     const msgContent = generateWAMessageFromContent(groupId, {
         viewOnceMessage: {
             message: {
@@ -42,13 +108,7 @@ async function enviarComBotoes(sock, groupId, conteudo, texto, botoes, imagem = 
                     deviceListMetadata: {},
                     deviceListMetadataVersion: 2
                 },
-                interactiveMessage: {
-                    body: { text: texto },
-                    footer: { text: `💛 JUFUFU BOT` },
-                    nativeFlowMessage: {
-                        buttons: botoes
-                    }
-                }
+                interactiveMessage
             }
         }
     }, { userJid: sock.user.id });
@@ -71,75 +131,12 @@ async function enviarComBotoes(sock, groupId, conteudo, texto, botoes, imagem = 
             }
         ]
     });
-}
 
-// ==================== ENVIA MÍDIA COM BOTÕES ====================
-async function enviarMidiaComBotoes(sock, groupId, buffer, mimetype, tipo, texto, botoes) {
-    // Se não tem imagem/vídeo (texto puro), usa o interativo normal
-    if (!buffer) {
-        return await enviarComBotoes(sock, groupId, null, texto, botoes);
-    }
-
-    // 🔥 PRIMEIRO: tenta enviar com botão usando templateButtons
-    // (alguns clientes aceitam, outros não)
-    try {
-        if (tipo === 'imagem') {
-            await sock.sendMessage(groupId, {
-                image: buffer,
-                caption: texto,
-                mimetype: mimetype || 'image/jpeg',
-                footer: `💛 JUFUFU BOT`,
-                templateButtons: botoes.map((b, i) => ({
-                    index: i + 1,
-                    urlButton: {
-                        displayText: b.text,
-                        url: b.url
-                    }
-                })).filter(b => b.urlButton.url)
-            });
-            return true;
-        }
-
-        if (tipo === 'video') {
-            await sock.sendMessage(groupId, {
-                video: buffer,
-                caption: texto,
-                mimetype: mimetype || 'video/mp4',
-                footer: `💛 JUFUFU BOT`,
-                templateButtons: botoes.map((b, i) => ({
-                    index: i + 1,
-                    urlButton: {
-                        displayText: b.text,
-                        url: b.url
-                    }
-                })).filter(b => b.urlButton.url)
-            });
-            return true;
-        }
-    } catch (e) {
-        // Cai no fallback
-    }
-
-    // 🔥 FALLBACK: envia mídia normal SEM botões
-    if (tipo === 'imagem') {
-        await sock.sendMessage(groupId, {
-            image: buffer,
-            caption: texto,
-            mimetype: mimetype || 'image/jpeg'
-        });
-    } else if (tipo === 'video') {
-        await sock.sendMessage(groupId, {
-            video: buffer,
-            caption: texto,
-            mimetype: mimetype || 'video/mp4'
-        });
-    }
-    return false;
+    return true;
 }
 
 // ==================== COMANDO ====================
 async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, isDono, CONFIG) {
-    // 🔒 SÓ DONO
     if (!(await isDono(sender))) {
         await enviarResposta(chat, sock, '🔒 Apenas o dono pode usar este comando!', msg);
         await reagir(sock, chat, msg.key.id, '❌');
@@ -166,37 +163,33 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
                 key: { remoteJid: chat, id: quotedStanzaId, participant: quotedParticipant }
             };
 
-            const image = quoted.imageMessage;
-            const video = quoted.videoMessage;
-            const audio = quoted.audioMessage;
-            const sticker = quoted.stickerMessage;
-            const extended = quoted.extendedTextMessage;
-
-            if (audio || sticker) {
-                await enviarResposta(chat, sock, '❌ Áudios e figurinhas não são suportados!', msg);
-                return;
-            }
-
-            if (image) {
+            if (quoted.imageMessage) {
                 tipo = 'imagem';
-                mimetype = image.mimetype;
-                texto = texto || image.caption || '';
+                mimetype = quoted.imageMessage.mimetype || 'image/jpeg';
+                texto = texto || quoted.imageMessage.caption || '';
                 midiaBuffer = await downloadMediaMessage(quotedFull, 'buffer', {}, { logger: P({ level: 'silent' }) });
-            } else if (video) {
+            } else if (quoted.videoMessage) {
                 tipo = 'video';
-                mimetype = video.mimetype;
-                texto = texto || video.caption || '';
+                mimetype = quoted.videoMessage.mimetype || 'video/mp4';
+                texto = texto || quoted.videoMessage.caption || '';
+                midiaBuffer = await downloadMediaMessage(quotedFull, 'buffer', {}, { logger: P({ level: 'silent' }) });
+            } else if (quoted.audioMessage) {
+                tipo = 'audio';
+                mimetype = quoted.audioMessage.mimetype || 'audio/ogg; codecs=opus';
+                midiaBuffer = await downloadMediaMessage(quotedFull, 'buffer', {}, { logger: P({ level: 'silent' }) });
+            } else if (quoted.stickerMessage) {
+                tipo = 'sticker';
                 midiaBuffer = await downloadMediaMessage(quotedFull, 'buffer', {}, { logger: P({ level: 'silent' }) });
             } else {
                 tipo = 'texto';
-                texto = texto || extended?.text || quoted.conversation || '';
+                texto = texto || quoted.extendedTextMessage?.text || quoted.conversation || '';
             }
         } else {
             if (!texto) {
                 await enviarResposta(chat, sock,
                     `📌 *Como usar:*\n\n` +
                     `▸ ${CONFIG.prefix}allglb sua mensagem\n` +
-                    `▸ Responda uma foto/vídeo/texto com ${CONFIG.prefix}allglb`,
+                    `▸ Responda uma foto/vídeo/texto/áudio/sticker com ${CONFIG.prefix}allglb`,
                     msg
                 );
                 return;
@@ -209,7 +202,7 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             return;
         }
 
-        // ==================== PEGA INFOS ====================
+        // ==================== PEGA GRUPOS ====================
         const numeroDono = pegarPrimeiroDono(CONFIG);
         const linkDono = numeroDono ? `https://wa.me/${numeroDono}` : null;
         const canalLink = CONFIG.canalLink || CONFIG.linkCanal || null;
@@ -222,13 +215,10 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             return;
         }
 
-        // ==================== MONTA BOTÕES ====================
+        // ==================== MONTA BOTÕES (só para carrossel) ====================
         const botoes = [];
-
         if (linkDono) {
             botoes.push({
-                text: '👑 Falar com Dono',
-                url: linkDono,
                 name: 'cta_url',
                 buttonParamsJson: JSON.stringify({
                     display_text: '👑 Falar com Dono',
@@ -236,11 +226,8 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
                 })
             });
         }
-
         if (canalLink) {
             botoes.push({
-                text: '📢 Canal Oficial',
-                url: canalLink,
                 name: 'cta_url',
                 buttonParamsJson: JSON.stringify({
                     display_text: '📢 Canal Oficial',
@@ -249,7 +236,8 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             });
         }
 
-        const emojiTipo = tipo === 'imagem' ? '🖼️' : tipo === 'video' ? '🎥' : '📝';
+        const ctxCanal = montarContextoCanal(CONFIG);
+        const emojiTipo = tipo === 'imagem' ? '🖼️' : tipo === 'video' ? '🎥' : tipo === 'audio' ? '🎵' : tipo === 'sticker' ? '🎨' : '📝';
 
         // ==================== MENSAGEM INICIAL ====================
         await sock.sendMessage(chat, {
@@ -264,22 +252,26 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             const groupId = groupIds[i];
             let sucesso = false;
 
-            // 🔁 TENTATIVAS
             for (let tentativa = 1; tentativa <= MAX_TENTATIVAS && !sucesso; tentativa++) {
                 try {
-                    if (tipo === 'texto') {
-                        // 🔥 TEXTO: usa o interativo com botões
-                        await enviarComBotoes(sock, groupId, null, texto, botoes);
+                    if (tipo === 'imagem' || tipo === 'video') {
+                        // 🔥 CARROSSEL DE 1 CARD (com botões)
+                        await enviarCarrosselMidia(sock, groupId, midiaBuffer, mimetype, tipo, texto, botoes);
+                        sucesso = true;
+                    } else if (tipo === 'audio') {
+                        // 🔥 ÁUDIO ENCAMINHADO
+                        await enviarAudioEncaminhado(sock, groupId, midiaBuffer, mimetype, ctxCanal);
+                        sucesso = true;
+                    } else if (tipo === 'sticker') {
+                        // 🔥 STICKER ENCAMINHADO
+                        await enviarStickerEncaminhado(sock, groupId, midiaBuffer, ctxCanal);
                         sucesso = true;
                     } else {
-                        // 🔥 MÍDIA: tenta com botões, senão fallback sem botão
-                        const ok = await enviarMidiaComBotoes(
-                            sock, groupId, midiaBuffer, mimetype, tipo, texto, botoes
-                        );
+                        // 🔥 TEXTO ENCAMINHADO
+                        await enviarTextoEncaminhado(sock, groupId, texto, ctxCanal);
                         sucesso = true;
                     }
                 } catch (err) {
-                    // Espera um pouco antes de tentar de novo
                     if (tentativa < MAX_TENTATIVAS) {
                         await new Promise(r => setTimeout(r, 1500));
                     }
@@ -289,12 +281,16 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             if (sucesso) {
                 enviados++;
             } else {
-                // 🔥 FALLBACK FINAL: só texto/mídia sem botão
+                // Fallback simples
                 try {
                     if (tipo === 'imagem') {
                         await sock.sendMessage(groupId, { image: midiaBuffer, caption: texto || '' });
                     } else if (tipo === 'video') {
-                        await sock.sendMessage(groupId, { video: midiaBuffer, caption: texto || '', mimetype: 'video/mp4' });
+                        await sock.sendMessage(groupId, { video: midiaBuffer, caption: texto || '' });
+                    } else if (tipo === 'audio') {
+                        await sock.sendMessage(groupId, { audio: midiaBuffer, mimetype: mimetype || 'audio/ogg; codecs=opus' });
+                    } else if (tipo === 'sticker') {
+                        await sock.sendMessage(groupId, { sticker: midiaBuffer });
                     } else {
                         await sock.sendMessage(groupId, { text: texto });
                     }
@@ -304,7 +300,6 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
                 }
             }
 
-            // ⏱️ Delay entre grupos (5s)
             if (i < groupIds.length - 1) {
                 if ((i + 1) % 5 === 0) {
                     await sock.sendMessage(chat, {

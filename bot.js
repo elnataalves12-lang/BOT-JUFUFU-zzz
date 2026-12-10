@@ -274,10 +274,22 @@ async function startBot() {
         console.log(`\n${O}  ▭▭▭▭▭▭▭▭▭▭ LINK LOST ${statusCode} :: ${errorMsg}${R}`);
         botStarted = false;
         if (statusCode === 405) {
-          console.log(`${PINK}  ▰▰▰ Tenta: npm update @whiskeysockets/baileys${R}`);
-          pairingRequested = false;
-          return;
-        }
+  const erro = lastDisconnect?.error;
+
+  console.log(`${PINK}  [ JUFUFU ] Erro 405 — diagnóstico:${R}`);
+
+  console.dir({
+    name: erro?.name,
+    message: erro?.message,
+    statusCode: erro?.output?.statusCode,
+    payload: erro?.output?.payload,
+    data: erro?.data,
+    stack: erro?.stack?.split('\n').slice(0, 8)
+  }, { depth: 4 });
+
+  pairingRequested = false;
+  return;
+}
         if (statusCode === DisconnectReason.loggedOut) {
           console.log(`${PINK}  [ JUFUFU ] Fui deslogada! Apaga a session: rm -rf session${R}`);
           pairingRequested = false; modoEscolhido = null;
