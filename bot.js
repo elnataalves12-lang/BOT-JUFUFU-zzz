@@ -1,8 +1,12 @@
-// ==================== bot.js - JUFUFU FINAL SEM TRAVA 🐯 ====================
-// ANIMAÇÕES SÓ NO INICIAR / RECONECTAR! Quando tá online, PARADO!
+// ==================== bot.js - JUFUFU CÓDIGO DE PAREAMENTO CORRIGIDO 🐯 ====================
+// - Só barrinha
+// - Código pede UMA VEZ SÓ quando o primeiro QR chega
+// - Não salva creds falso (corrige o 401)
+// - Usa versão LIVE do WhatsApp Web (corrige o 405)
+// - Reconexão persistente 5s / espera internet
 const path = require('path');
 const fs = require('fs');
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestWaWebVersion, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const P = require('pino');
 const { Boom } = require('@hapi/boom');
 const readline = require('readline');
@@ -10,30 +14,14 @@ const dns = require('dns').promises;
 const qrcode = require('qrcode-terminal');
 const CONFIG = require('./config.js');
 
-const C = {
-  reset: "\x1b[0m",
-  yellow: "\x1b[38;2;255;210;0m",
-  orange: "\x1b[38;2;255;159;10m",
-  white: "\x1b[97m",
-  green: "\x1b[38;2;0;255;136m",
-  pink: "\x1b[38;2;255;105;180m",
-  cyan: "\x1b[38;2;0;229;255m",
-  red: "\x1b[38;2;255;70;70m",
-  dim: "\x1b[2m",
-  bold: "\x1b[1m"
-};
-const Y = C.yellow, O = C.orange, B = C.bold, D = C.dim, R = C.reset, G = C.green, PINK = C.pink, CYAN = C.cyan;
+const C = { reset: "\x1b[0m", yellow: "\x1b[38;2;255;210;0m", green: "\x1b[38;2;0;255;136m", dim: "\x1b[2m", bold: "\x1b[1m" };
+const Y = C.yellow, R = C.reset, G = C.green, D = C.dim, B = C.bold;
 
-let botStarted = false, pairingRequested = false, connectionAttempts = 0;
-let esperandoNumero = false;
-let onBotOnline = null;
-let arteDoIndex = null;
-let reconnectTimeout = null, sockInstance = null, healthCheckFailures = 0, healthInterval = null;
-let modoEscolhido = null;
+let sockInstance = null, botStarted = false, pairingRequested = false, esperandoNumero = false;
+let onBotOnline = null, arteDoIndex = null, reconnectTimeout = null, modoEscolhido = null, tentativas = 0;
 
 const PASTAS = { session: path.join(process.cwd(), 'session') };
 if (!fs.existsSync(PASTAS.session)) fs.mkdirSync(PASTAS.session, { recursive: true });
-
 const MODO_FILE = path.join(PASTAS.session, 'modo.json');
 function salvarModo(m) { try { fs.writeFileSync(MODO_FILE, JSON.stringify({ modo: m })); } catch {} }
 function carregarModo() { try { if (fs.existsSync(MODO_FILE)) return JSON.parse(fs.readFileSync(MODO_FILE, 'utf8')).modo; } catch {} return null; }
@@ -41,299 +29,193 @@ if (!modoEscolhido) modoEscolhido = carregarModo();
 
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-// ==================== 🎬 ANIMAÇÕES - SÓ INICIAR / RECONECTAR ====================
-const FRAMES = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
-let spinnerInterval = null;
-
-function startSpinner(texto) {
-  stopSpinner();
-  let i = 0;
-  spinnerInterval = setInterval(() => {
-    const frame = FRAMES[i % FRAMES.length];
-    process.stdout.write(`\r${Y}  ${frame} 🐯 ${texto} ${D}${'.'.repeat(i % 4)}${R}   `);
-    i++;
-  }, 80);
-}
-function stopSpinner() {
-  if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = null; process.stdout.write('\r' + ' '.repeat(90) + '\r'); }
-}
-function matarAnimacoes() { stopSpinner(); }
-
-async function barraCarregando(texto, tempo = 1000) {
+async function barraCarregando(texto, tempo = 800) {
   const total = 12;
   for (let i = 0; i <= total; i++) {
-    const cheio = '▰'.repeat(i);
-    const vazio = '▭'.repeat(total - i);
-    const porc = Math.floor((i / total) * 100);
-    process.stdout.write(`\r${Y}  ${texto} [${cheio}${vazio}] ${porc}%${R}`);
+    process.stdout.write(`\r${Y}  ${texto} [${'▰'.repeat(i)}${'▭'.repeat(total-i)}] ${Math.floor(i/total*100)}%${R}`);
     await delay(tempo / total);
   }
   console.log('');
 }
-
-async function tigreAndando() {
-  const passos = ['🐯          ', '  🐯        ', '    🐯      ', '      🐯    ', '        🐯  ', '          🐯', '        🐅  ', '      🐅    ', '    🐅      ', '  🐅        '];
-  for (let p of passos) {
-    process.stdout.write(`\r${Y}  ${p} ${D}▰▰▭▭▭${R}   `);
-    await delay(100);
-  }
-  console.log('');
-}
-
-async function efeitoDigitando(texto, velocidade = 20) {
-  process.stdout.write(`${Y}  `);
-  for (let letra of texto) { process.stdout.write(letra); await delay(velocidade); }
-  console.log(`${R}`);
-}
-
-async function hollowAbrindo() {
-  const frames = ['  ▭▭▭▭▭▭▭▭▭▭','  ▰▭▭▭▭▭▭▭▭▭','  ▰▰▰▭▭▭▭▭▭▭','  ▰▰▰▰▰▭▭▭▭▭','  ▰▰▰▰▰▰▰▭▭▭','  ▰▰▰▰▰▰▰▰▰▰','  🌀 HOLLOW ABERTO! 🌀'];
-  for (let f of frames) { process.stdout.write(`\r${CYAN}${f}${R}   `); await delay(120); }
-  console.log('');
-}
-
-async function chuvaZZZ() {
-  const linhas = ['▰▭▰▭▭▰▭▰▭▰', '▭▰▭▰▰▭▰▭▭▰', '▰▰▭▭▰▭▰▰▭▭'];
-  for (let l of linhas) { console.log(`${D}  ${l}${R}`); await delay(60); }
-}
-
-async function contagem(segundos) {
-  for (let i = segundos; i > 0; i--) {
-    process.stdout.write(`\r${Y}  Voltando em ${B}${i}${R}${Y}... 🐯${R}   `);
-    await delay(1000);
-  }
-  console.log('');
-}
-
-function bannerBoot() {
-  // NÃO usa console.clear() aqui mais, pra não brigar com a arte!
-  console.log(`${Y}${B}`);
-  console.log(`  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰`);
-  console.log(`  ▰  🐯  J U F U F U   S Y S T E M  ▰`);
-  console.log(`  ▰  ${C.white}Yunkui Summit // Tiger Thiren${Y}  ▰`);
-  console.log(`  ▰  ${D}/// ZENLESS ZONE ZERO ///${Y}        ▰`);
-  console.log(`  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰`);
-  console.log(`${R}`);
-}
-
-function bannerOnline() {
-  console.log(`\n${G}${B}`);
-  console.log(`  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰`);
-  console.log(`  ▰  🐯 ${Y}${CONFIG.botNome} ACORDOU!${G}  ▰`);
-  console.log(`  ▰  ${D}Mestre, tô pronta pra missão!${G}      ▰`);
-  console.log(`  ▰  ${CYAN}▰▰▰▰▰▰▰▰▰▰ 100% ONLINE${G}           ▰`);
-  console.log(`  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰`);
-  console.log(`${R}\n`);
-}
-
 function pergunta(t) {
-  matarAnimacoes();
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   return new Promise(res => rl.question(`${Y}  > ${t}${R}`, a => { rl.close(); res(a); }));
 }
-
+function bannerBoot() {
+  console.log(`${Y}${B}\n  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰\n  ▰  🐯  J U F U F U   S Y S T E M  ▰\n  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰${R}`);
+}
 async function esperarInternet() {
-  console.log(`${Y}  [ JUFUFU ] Sem internet... esperando... 🐾${R}`);
-  while (true) {
-    try { await dns.lookup('google.com'); console.log(`${G}  ▰▰▰▰▰▰▰▰▰▰ Internet voltou!${R}`); return true; }
-    catch { await delay(5000); }
-  }
+  console.log(`${Y}  Sem internet... esperando voltar... 🐾${R}`);
+  while (true) { try { await dns.lookup('google.com'); console.log(`${G}  Internet voltou!${R}`); return; } catch { await delay(5000); } }
+}
+
+// ===== PEGA A VERSÃO VIVA DO WHATSAPP, NÃO A VELHA DO BAILEYS =====
+async function pegarVersao() {
+  try {
+    const r = await fetchLatestWaWebVersion();
+    if (r?.version) { console.log(`${Y}  [ SYS ] Versão WA Web viva: v${r.version.join('.')}${R}`); return r.version; }
+  } catch {}
+  try {
+    const r2 = await fetchLatestBaileysVersion();
+    return r2.version;
+  } catch { return undefined; }
 }
 
 process.on('uncaughtException', (err) => {
-  matarAnimacoes();
-  console.error(`\n${O}  [ OW ] Erro:${R}`, err.message);
+  console.error(`\n[ ERRO ]`, err.message);
   if (esperandoNumero) return;
   botStarted = false;
-  setTimeout(() => startBot().catch(()=>{}), 3000);
+  setTimeout(() => startBot().catch(()=>{}), 5000);
 });
 process.on('unhandledRejection', (r) => {
-  matarAnimacoes();
-  console.error(`\n${O}  [ OW ] Promise:${R}`, r?.message || r);
+  console.error(`\n[ ERRO ]`, r?.message || r);
   if (esperandoNumero) return;
   botStarted = false;
-  setTimeout(() => startBot().catch(()=>{}), 3000);
+  setTimeout(() => startBot().catch(()=>{}), 5000);
 });
-
-function setupHealthCheck() {
-  if (healthInterval) clearInterval(healthInterval);
-  healthInterval = setInterval(() => {
-    if (esperandoNumero) return;
-    if (!sockInstance?.ws) return;
-    if (sockInstance.ws.readyState === 1) { healthCheckFailures = 0; return; }
-    if (sockInstance.ws.readyState === 3) {
-      healthCheckFailures++;
-      if (healthCheckFailures >= 3) { console.log(`${Y}  [ JUFUFU ]${R} Link caiu, vou pular de volta!`); healthCheckFailures = 0; botStarted = false; startBot().catch(()=>{}); }
-    }
-  }, 15000);
-}
 
 async function startBot() {
   if (botStarted) return sockInstance;
   botStarted = true;
   try {
     bannerBoot();
-    await chuvaZZZ();
-    await barraCarregando('  Carregando garrinhas', 900);
-    await tigreAndando();
-    await efeitoDigitando('Farejando o Hollow...', 25);
-    console.log(`${Y}  [ SYS ]${R} Abrindo [ session ]...`);
+    await barraCarregando('  Carregando', 800);
+
     const { state, saveCreds } = await useMultiFileAuthState(PASTAS.session);
-    const { version } = await fetchLatestBaileysVersion();
-    console.log(`${Y}  [ SYS ]${R} Versão: ${D}v${version.join('.')}${R}`);
-    await hollowAbrindo();
+    const version = await pegarVersao();
+    const jaRegistrado = !!state.creds.registered;
 
-    let numeroPraPairing = null;
-    let usarQR = false;
+    let numeroPraPairing = null, usarQR = false;
 
-    if (!state.creds.registered) {
+    if (!jaRegistrado) {
       if (!modoEscolhido) {
-        matarAnimacoes();
-        console.log(`${Y}  ┌─ ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰ ─┐${R}`);
-        console.log(`${Y}  │  ${B}[A] 📱 Código de pareamento${R}${Y}  │${R}`);
-        console.log(`${Y}  │  ${B}[B] 📷 QR Code${R}${Y}             │${R}`);
-        console.log(`${Y}  └─ ▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭ ─┘${R}`);
+        console.log(`${Y}  [A] 📱 Código de pareamento${R}`);
+        console.log(`${Y}  [B] 📷 QR Code${R}`);
         esperandoNumero = true;
         const escolha = await pergunta('Digite A ou B e aperte ENTER: ');
         esperandoNumero = false;
         modoEscolhido = escolha.trim().toUpperCase();
         if (modoEscolhido !== 'A' && modoEscolhido !== 'B') modoEscolhido = 'B';
         salvarModo(modoEscolhido);
-        console.log(`${G}  ▰▰▰▰▰▰▰▰▰▰ Modo ${modoEscolhido} salvo!${R}`);
-      } else {
-        console.log(`${Y}  [ SYS ]${R} Modo salvo: ${B}${modoEscolhido}${R} - Usando sozinho...`);
       }
-
       if (modoEscolhido === 'A') {
         esperandoNumero = true;
-        const numeroDigitado = await pergunta('Digite seu número com código do país (ex: 5511999999999): ');
+        const numeroDigitado = await pergunta('Digite seu número com DDD + país (ex: 5591999999999): ');
         esperandoNumero = false;
-        if (numeroDigitado?.trim()) {
-          numeroPraPairing = numeroDigitado.trim().replace(/\D/g, '');
-          pairingRequested = true;
-          console.log(`${Y}  [ SYS ]${R} Modo CÓDIGO ativado! Conectando com ${numeroPraPairing}...`);
-        } else {
-          console.log(`${O}  Número vazio, tenta de novo!${R}`);
-          modoEscolhido = null; pairingRequested = false; botStarted = false;
-          setTimeout(() => startBot().catch(()=>{}), 1000); return;
-        }
-      } else {
-        usarQR = true;
-        await efeitoDigitando('Modo QR CODE ativado! Não precisa digitar número...', 18);
-      }
+        if (numeroDigitado?.trim()) numeroPraPairing = numeroDigitado.trim().replace(/\D/g, '');
+        else { console.log(`  Número vazio!`); modoEscolhido = null; botStarted = false; setTimeout(() => startBot().catch(()=>{}), 1000); return; }
+      } else usarQR = true;
     } else {
-      console.log(`${G}  ▰▰▰▰▰▰▰▰▰▰ Session encontrada!${R}`);
-      console.log(`${CYAN}  ↻ Reconectando sozinho... sem precisar de ENTER!${R}`);
-      await barraCarregando('  Reconectando', 700);
+      console.log(`${G}  Session encontrada! Reconectando sozinho...${R}`);
+      await barraCarregando('  Reconectando', 600);
     }
 
-    startSpinner('Conectando no WhatsApp');
+    // ===== NÃO SALVA O creds.me FALSO DO PAREAMENTO =====
+    // Isso que causava o 401 na próxima conexão
+    const saveCredsFiltrado = async () => {
+      if (!jaRegistrado && pairingRequested && state.creds.me?.id === '@s.whatsapp.net') {
+        // placeholder, não salva
+        return;
+      }
+      await saveCreds();
+    };
+
     const sock = makeWASocket({
-      auth: state, version, logger: P({ level: "silent" }),
-      browser: Browsers.macOS("Chrome"), syncFullHistory: false,
-      generateHighQualityLinkPreview: false, defaultQueryTimeoutMs: 60000, 
+      auth: state, version,
+      logger: P({ level: "silent" }),
+      browser: Browsers.macOS("Chrome"), // macOS funciona p/ pairing no Baileys novo, ubuntu tava dando bad-request
+      syncFullHistory: false,
+      generateHighQualityLinkPreview: false,
+      defaultQueryTimeoutMs: 60000,
       printQRInTerminal: false
     });
     sockInstance = sock;
-    sock.ev.on("creds.update", saveCreds);
-    
+    sock.ev.on("creds.update", saveCredsFiltrado);
+
     sock.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect, qr } = update;
 
-      if (qr && usarQR) {
-        matarAnimacoes();
-        console.log(`\n${Y}  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰${R}`);
-        console.log(`${Y}  ▰  📷 ESCANEIA AÍ, MESTRE!  ▰${R}`);
+      // ===== AQUI É O PULO DO GATO: PEDE O CÓDIGO QUANDO O 1º QR CHEGA =====
+      // O QR significa que o handshake já foi feito, aí o pedido não dá Connection Closed
+      if (qr && !jaRegistrado && modoEscolhido === 'A' && numeroPraPairing && !pairingRequested) {
+        pairingRequested = true;
+        try {
+          const code = await sock.requestPairingCode(numeroPraPairing);
+          const fmt = code.match(/.{1,4}/g)?.join('-') || code;
+          console.log(`\n${Y}  📱 CÓDIGO: ${B}${fmt}${R}`);
+          console.log(`${D}  WhatsApp > Dispositivos > Vincular com número${R}`);
+          console.log(`${D}  Digita esse código no celular AGORA, ele expira rápido!${R}\n`);
+        } catch (err) {
+          console.log(`  ❌ Erro no código:`, err.message);
+          console.log(`  Espera 2 min e tenta de novo, não fica pedindo em loop que o WhatsApp bloqueia.`);
+          pairingRequested = false;
+        }
+      }
+
+      if (qr && usarQR && !jaRegistrado) {
+        console.log(`\n${Y}  📷 ESCANEIA AÍ!${R}`);
         qrcode.generate(qr, { small: true });
-        console.log(`${Y}  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰${R}`);
-        console.log(`${D}  > WhatsApp > Aparelhos conectados > Conectar aparelho${R}\n`);
-        startSpinner('Esperando você escanear');
       }
 
       if (connection === "open") {
-        matarAnimacoes();
-        await delay(100);
-        await tigreAndando();
-        bannerOnline();
-        // ===== SUA ARTE DO INDEX.JS AQUI! SEM CLEAR, SEM TRAVAR! =====
+        console.log(`\n${G}  🐯 ${CONFIG.botNome} ONLINE!${R}\n`);
         if (arteDoIndex) { try { await arteDoIndex(); } catch(e){} }
-        await efeitoDigitando('Pronta pra missão, Mestre! 🐯', 25);
-        console.log(`${D}  ── ▰▰▰▰▰▰▰▰▰▰ Bot funcionando... terminal livre ──${R}\n`);
-        matarAnimacoes();
-
-        connectionAttempts = 0; botStarted = true; healthCheckFailures = 0;
+        botStarted = true; tentativas = 0;
         if (reconnectTimeout) { clearTimeout(reconnectTimeout); reconnectTimeout = null; }
         if (typeof onBotOnline === 'function') await onBotOnline(sock);
         return;
       }
+
       if (connection === "close") {
-        matarAnimacoes();
         if (esperandoNumero) return;
         const statusCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
         const errorMsg = lastDisconnect?.error?.message || '';
-        console.log(`\n${O}  ▭▭▭▭▭▭▭▭▭▭ LINK LOST ${statusCode} :: ${errorMsg}${R}`);
+        console.log(`\n  Desconectado: ${statusCode} - ${errorMsg}`);
         botStarted = false;
-        if (statusCode === 405) {
-  const erro = lastDisconnect?.error;
 
-  console.log(`${PINK}  [ JUFUFU ] Erro 405 — diagnóstico:${R}`);
+        // 515 = normal depois de parear, só reconecta
+        if (statusCode === 515) {
+          console.log(`  515 normal pós-pareamento, voltando em 3s...`);
+          setTimeout(() => startBot().catch(()=>{}), 3000);
+          return;
+        }
 
-  console.dir({
-    name: erro?.name,
-    message: erro?.message,
-    statusCode: erro?.output?.statusCode,
-    payload: erro?.output?.payload,
-    data: erro?.data,
-    stack: erro?.stack?.split('\n').slice(0, 8)
-  }, { depth: 4 });
-
-  pairingRequested = false;
-  return;
-}
         if (statusCode === DisconnectReason.loggedOut) {
-          console.log(`${PINK}  [ JUFUFU ] Fui deslogada! Apaga a session: rm -rf session${R}`);
+          console.log(`  Deslogado de verdade! Apaga a session e loga de novo.`);
           pairingRequested = false; modoEscolhido = null;
           try { fs.unlinkSync(MODO_FILE); } catch {}
           return;
         }
-        const isNetError = [440, 428, 408, 515, 516].includes(statusCode) || /ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Timeout|Network/i.test(errorMsg);
+
+        // Se tava pedindo código e caiu, NÃO fica em loop pedindo código
+        // Volta pro estado de esperar, pra não tomar rate-limit
+        if (!jaRegistrado && modoEscolhido === 'A' && pairingRequested) {
+          console.log(`  Falhou no pareamento. Apaga a session, espera 2 min e tenta 1 vez só.`);
+          pairingRequested = false;
+          return;
+        }
+
+        const isNetError = [440, 428, 408, 516].includes(statusCode) || /ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Timeout|Network/i.test(errorMsg);
         if (isNetError) {
-          console.log(`${Y}  [ JUFUFU ] Ops, sem internet! Vou ficar aqui esperando... 🐾${R}`);
           await esperarInternet();
-          connectionAttempts = 0;
           setTimeout(() => startBot().catch(()=>{}), 2000);
           return;
         }
-        connectionAttempts++;
-        const waitTime = Math.min(3000 * connectionAttempts, 15000);
-        console.log(`${Y}  [ JUFUFU ] 🐯 Tentando de novo... (tentativa ${connectionAttempts}) ${R}`);
-        console.log(`${D}  Você não precisa fazer nada, eu volto sozinha!${R}`);
-        await contagem(Math.min(waitTime/1000, 5));
-        reconnectTimeout = setTimeout(() => startBot().catch(()=>{}), waitTime);
+
+        // 405 = versão velha, na próxima tentativa já pega versão nova
+        if (statusCode === 405) {
+          console.log(`  405 = versão recusada, vou pegar versão nova e tentar de novo em 5s...`);
+        }
+
+        tentativas++;
+        console.log(`${Y}  🔄 Tentativa ${tentativas}... reconectando em 5s sem pedir login de novo.${R}`);
+        reconnectTimeout = setTimeout(() => startBot().catch(()=>{}), 5000);
       }
     });
 
-    if (numeroPraPairing) {
-      try {
-        await delay(1500); matarAnimacoes();
-        const code = await sock.requestPairingCode(numeroPraPairing);
-        const fmt = code.match(/.{1,4}/g)?.join('-') || code;
-        console.log(`${Y}  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰${R}`);
-        console.log(`${Y}  ▰  ${B}${C.white}  ${fmt}  ${R}${Y}  ▰${R}`);
-        console.log(`${Y}  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰${R}`);
-        console.log(`${D}  > WhatsApp > Dispositivos > Vincular com número${R}\n`);
-      } catch (err) {
-        console.log(`${O}  Erro no código:${R}`, err.message);
-        pairingRequested = false; botStarted = false;
-        setTimeout(() => startBot().catch(()=>{}), 3000);
-      }
-    }
-
-    setupHealthCheck();
     return sock;
   } catch (err) {
-    matarAnimacoes();
-    console.error(`${O}  Erro ao iniciar:${R}`, err.message);
+    console.error(`  Erro ao iniciar:`, err.message);
     botStarted = false;
     if (!esperandoNumero) setTimeout(() => startBot().catch(()=>{}), 5000);
   }
@@ -341,8 +223,4 @@ async function startBot() {
 
 function getSocket() { return sockInstance; }
 function isConnected() { return sockInstance?.ws?.readyState === 1; }
-module.exports = {
-  startBot, getSocket, isConnected, PASTAS,
-  setOnBotOnline: (cb) => { onBotOnline = cb; },
-  setArteIndex: (fn) => { arteDoIndex = fn; }
-};
+module.exports = { startBot, getSocket, isConnected, PASTAS, setOnBotOnline: (cb) => { onBotOnline = cb; }, setArteIndex: (fn) => { arteDoIndex = fn; } };

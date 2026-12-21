@@ -1,7 +1,7 @@
-// ==================== ALLGLB - COM CARROSSEL E ENCAMINHAMENTO ====================
+// ==================== ALLGLB - TUDO ENCAMINHADO DO CANAL ====================
 // services/allglb.js
 //
-// - Foto/Vídeo → carrossel de 1 card (texto + botões)
+// - Foto/Vídeo → carrossel de 1 card (texto + botões) + ENCAMINHADO DO CANAL
 // - Texto puro → encaminhado do canal (sem botões)
 // - Áudio → encaminhado do canal (sem botões)
 // - Figurinha → encaminhada do canal (sem botões)
@@ -69,8 +69,8 @@ async function enviarStickerEncaminhado(sock, groupId, buffer, ctxCanal) {
     });
 }
 
-// ==================== ENVIA CARROSSEL DE 1 CARD (FOTO/VÍDEO) ====================
-async function enviarCarrosselMidia(sock, groupId, buffer, mimetype, tipo, texto, botoes) {
+// ==================== ENVIA CARROSSEL DE 1 CARD (FOTO/VÍDEO) + ENCAMINHADO ====================
+async function enviarCarrosselMidia(sock, groupId, buffer, mimetype, tipo, texto, botoes, ctxCanal) {
     // 1) Prepara a mídia (upload pro WhatsApp)
     const mediaInput = tipo === 'imagem' ? { image: buffer } : { video: buffer };
     const mediaContent = await generateWAMessageContent(mediaInput, {
@@ -100,13 +100,15 @@ async function enviarCarrosselMidia(sock, groupId, buffer, mimetype, tipo, texto
         })
     });
 
-    // 4) Envia
+    // 4) Envia - AGORA COM CONTEXTO DE CANAL
     const msgContent = generateWAMessageFromContent(groupId, {
         viewOnceMessage: {
             message: {
                 messageContextInfo: {
                     deviceListMetadata: {},
-                    deviceListMetadataVersion: 2
+                    deviceListMetadataVersion: 2,
+                    // 👇 AQUI que faz aparecer como "Encaminhado do canal"
+                    ...(ctxCanal ? ctxCanal : {})
                 },
                 interactiveMessage
             }
@@ -255,19 +257,16 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             for (let tentativa = 1; tentativa <= MAX_TENTATIVAS && !sucesso; tentativa++) {
                 try {
                     if (tipo === 'imagem' || tipo === 'video') {
-                        // 🔥 CARROSSEL DE 1 CARD (com botões)
-                        await enviarCarrosselMidia(sock, groupId, midiaBuffer, mimetype, tipo, texto, botoes);
+                        // 🔥 CARROSSEL DE 1 CARD + ENCAMINHADO DO CANAL
+                        await enviarCarrosselMidia(sock, groupId, midiaBuffer, mimetype, tipo, texto, botoes, ctxCanal);
                         sucesso = true;
                     } else if (tipo === 'audio') {
-                        // 🔥 ÁUDIO ENCAMINHADO
                         await enviarAudioEncaminhado(sock, groupId, midiaBuffer, mimetype, ctxCanal);
                         sucesso = true;
                     } else if (tipo === 'sticker') {
-                        // 🔥 STICKER ENCAMINHADO
                         await enviarStickerEncaminhado(sock, groupId, midiaBuffer, ctxCanal);
                         sucesso = true;
                     } else {
-                        // 🔥 TEXTO ENCAMINHADO
                         await enviarTextoEncaminhado(sock, groupId, texto, ctxCanal);
                         sucesso = true;
                     }
@@ -281,18 +280,18 @@ async function cmdAllGlb(chat, sock, sender, msg, args, enviarResposta, reagir, 
             if (sucesso) {
                 enviados++;
             } else {
-                // Fallback simples
+                // Fallback simples - TAMBÉM ENCAMINHADO
                 try {
                     if (tipo === 'imagem') {
-                        await sock.sendMessage(groupId, { image: midiaBuffer, caption: texto || '' });
+                        await sock.sendMessage(groupId, { image: midiaBuffer, caption: texto || '', ...(ctxCanal ? { contextInfo: ctxCanal } : {}) });
                     } else if (tipo === 'video') {
-                        await sock.sendMessage(groupId, { video: midiaBuffer, caption: texto || '' });
+                        await sock.sendMessage(groupId, { video: midiaBuffer, caption: texto || '', ...(ctxCanal ? { contextInfo: ctxCanal } : {}) });
                     } else if (tipo === 'audio') {
-                        await sock.sendMessage(groupId, { audio: midiaBuffer, mimetype: mimetype || 'audio/ogg; codecs=opus' });
+                        await sock.sendMessage(groupId, { audio: midiaBuffer, mimetype: mimetype || 'audio/ogg; codecs=opus', ...(ctxCanal ? { contextInfo: ctxCanal } : {}) });
                     } else if (tipo === 'sticker') {
-                        await sock.sendMessage(groupId, { sticker: midiaBuffer });
+                        await sock.sendMessage(groupId, { sticker: midiaBuffer, ...(ctxCanal ? { contextInfo: ctxCanal } : {}) });
                     } else {
-                        await sock.sendMessage(groupId, { text: texto });
+                        await sock.sendMessage(groupId, { text: texto, ...(ctxCanal ? { contextInfo: ctxCanal } : {}) });
                     }
                     enviados++;
                 } catch (e2) {
